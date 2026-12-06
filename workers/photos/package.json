@@ -1,0 +1,8 @@
+{
+  "name": "caretta-photos",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "superduper-site-kit": "git+file:///Users/rustam/startups/shared/superduper-site-kit"
+  }
+}

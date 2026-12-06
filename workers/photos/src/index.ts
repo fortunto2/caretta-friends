@@ -13,6 +13,7 @@
  *
  * Object keys are `<uid>/<nest-id>/<photo-id>.jpg`.
  */
+import { withErrorReporting } from "superduper-site-kit/errors";
 
 interface Env {
 	PHOTOS: R2Bucket;
@@ -124,7 +125,7 @@ function objectKey(url: URL): string | null {
 	return key;
 }
 
-export default {
+const handler = {
 	async fetch(request: Request, env: Env): Promise<Response> {
 		const url = new URL(request.url);
 
@@ -177,3 +178,6 @@ export default {
 		return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD, PUT' } });
 	},
 } satisfies ExportedHandler<Env>;
+
+// superduper-analytics: a throw, a 5xx or a failed cron lands at analytics.superduperai.co/dashboard/errors.
+export default withErrorReporting(handler, { source: "carettafriends" });

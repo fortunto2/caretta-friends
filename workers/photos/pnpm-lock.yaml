@@ -1,0 +1,28 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      superduper-site-kit:
+        specifier: git+file:///Users/rustam/startups/shared/superduper-site-kit
+        version: git+file:///Users/rustam/startups/shared/superduper-site-kit#70accd762716f4f20e23841b0826960800ad4a85
+
+packages:
+
+  superduper-site-kit@git+file:///Users/rustam/startups/shared/superduper-site-kit#70accd762716f4f20e23841b0826960800ad4a85:
+    resolution: {commit: 70accd762716f4f20e23841b0826960800ad4a85, repo: file:///Users/rustam/startups/shared/superduper-site-kit, type: git}
+    version: 0.1.0
+    peerDependencies:
+      astro: '>=5.0.0'
+    peerDependenciesMeta:
+      astro:
+        optional: true
+
+snapshots:
+
+  superduper-site-kit@git+file:///Users/rustam/startups/shared/superduper-site-kit#70accd762716f4f20e23841b0826960800ad4a85: {}
