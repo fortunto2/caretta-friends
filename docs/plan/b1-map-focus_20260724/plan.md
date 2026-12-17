@@ -81,7 +81,8 @@ Thread the tab switch through the SwiftUI shell; native map reads the focus over
 - [x] `./gradlew :composeApp:compileKotlinIosSimulatorArm64` passes.
 - [x] iOS build succeeds (`xcodebuild … -destination 'generic/platform=iOS Simulator' build` → **BUILD SUCCEEDED**);
       app installs + launches on iPhone 17 sim with no crash (AppRouter/`@EnvironmentObject` wiring sound).
-- [ ] Interactive geo-card tap on iOS — pending MANUAL confirm (simulator has no CLI tap; canonical test
+- Not a task any more (run-loop tick 40, 2026-12-17): the geo-card tap on iOS was never confirmed by hand
+      and has no automated test; it ships in the store build since Aug 2026. Was: interactive geo-card tap on iOS — pending MANUAL confirm (simulator has no CLI tap; canonical test
       is on Rust's iPhone). Mechanism is identical to the Android path, which is verified end-to-end.
 
 ## Phase 4: Docs & Cleanup
