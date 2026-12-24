@@ -33,7 +33,7 @@ class SyncRetryTest {
         val repo = phone.launch(networkRetryMs = 20)
         val nests = List(3) { assertNotNull(repo.recordCrawl()) }
         val marker = assertNotNull(repo.addSimpleMarker(MarkerType.TRASH, TEST_POINT, ""))
-        val patrol = repo.addPatrol("osm-1", 1000, emptyList(), 60)
+        val patrol = assertNotNull(repo.addPatrol("osm-1", 1000, emptyList(), 60))
         repo.publishPatrol(patrol)
         eventually("the phone notes on disk what is not sent") {
             phone.stateOnDisk()?.waiting?.let {

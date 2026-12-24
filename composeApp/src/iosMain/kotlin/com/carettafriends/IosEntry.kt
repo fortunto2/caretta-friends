@@ -8,6 +8,7 @@ import com.carettafriends.content.AppStrings
 import com.carettafriends.content.appStrings
 import com.carettafriends.data.CarettaRepository
 import com.carettafriends.data.PendingPhoto
+import com.carettafriends.data.SaveOutcome
 import com.carettafriends.domain.GeoPoint
 import com.carettafriends.domain.nearestBeach
 import com.carettafriends.ui.components.EmptyHint
@@ -24,6 +25,8 @@ import com.carettafriends.ui.screens.OnboardingScreen
 import com.carettafriends.ui.screens.ProfileScreen
 import com.carettafriends.ui.screens.StatsScreen
 import com.carettafriends.ui.theme.CarettaTheme
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 import platform.Foundation.NSNotificationCenter
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIViewController
@@ -166,9 +169,10 @@ fun takeMapFocus(): IosGeo? = SharedRepo.repo.takeMapFocus()?.let { IosGeo(it.la
 /** Context-aware "+" (B3): ask the on-screen nest detail to open its add-update dialog for [nestId]. */
 fun requestAddUpdate(nestId: String) = SharedRepo.repo.requestAddUpdate(nestId)
 
-/** Save a recorded patrol from the Swift GPS recorder. trackCsv = "lat,lng;lat,lng;…". Returns the id.
+/** Save a recorded patrol from the Swift GPS recorder. trackCsv = "lat,lng;lat,lng;…". [onSaved]
+ *  gets the id once the walk is on disk, or null if the phone couldn't store it.
  *  On-device only until [publishPatrol] — the walk is never shared live. */
-fun savePatrol(meters: Int, seconds: Int, trackCsv: String): String {
+fun savePatrol(meters: Int, seconds: Int, trackCsv: String, onSaved: (String?) -> Unit) {
     val track = trackCsv.split(";").mapNotNull { seg ->
         val parts = seg.split(",")
         val lat = parts.getOrNull(0)?.toDoubleOrNull()
@@ -178,15 +182,18 @@ fun savePatrol(meters: Int, seconds: Int, trackCsv: String): String {
     val beaches = SharedRepo.repo.state.value.beaches
     val beachId = track.firstOrNull()?.let { nearestBeach(it, beaches)?.first?.id }
         ?: beaches.firstOrNull()?.id ?: ""
-    return SharedRepo.repo.addPatrol(beachId, meters, track, seconds)
+    MainScope().launch { onSaved(SharedRepo.repo.addPatrol(beachId, meters, track, seconds)) }
 }
 
 /** May this volunteer record a patrol? Decided in the domain (AppState.canRecordPatrol) so the
  *  SwiftUI map and the Compose map can't drift apart on who is offered the tool. */
 fun canRecordPatrol(): Boolean = SharedRepo.repo.state.value.canRecordPatrol
 
-/** Publish a recorded patrol (Swift). Only then does it sync to the cloud. */
-fun publishPatrol(id: String) = SharedRepo.repo.publishPatrol(id)
+/** Publish a recorded patrol (Swift). Only then does it sync to the cloud. [onDone] gets false if the
+ *  phone couldn't store that. */
+fun publishPatrol(id: String, onDone: (Boolean) -> Unit) {
+    MainScope().launch { onDone(SharedRepo.repo.publishPatrol(id) == SaveOutcome.SAVED) }
+}
 
 /** Called from Swift after the native camera captures/picks a photo (with optional GPS).
  *  [sourceId] identifies the ORIGINAL image the volunteer chose (the Photos asset id) — the file

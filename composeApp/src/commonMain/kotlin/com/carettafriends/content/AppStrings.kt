@@ -272,6 +272,7 @@ class AppStrings(private val m: Map<String, String>, val months: List<String>) {
     val patrolKeepPrivate: String get() = m.getValue("patrolKeepPrivate")
     val patrolPublish: String get() = m.getValue("patrolPublish")
     val patrolPublishBody: String get() = m.getValue("patrolPublishBody")
+    val patrolNotSaved: String get() = m.getValue("patrolNotSaved")
     val openSettings: String get() = m.getValue("openSettings")
     val cameraStarting: String get() = m.getValue("cameraStarting")
     val cameraDenied: String get() = m.getValue("cameraDenied")
@@ -592,6 +593,7 @@ private fun enStrings() = AppStrings(
         "patrolKeepPrivate" to "Keep private",
         "patrolPublish" to "Publish",
         "patrolPublishBody" to "Your walk is saved on your phone. Publish to share the route with your community — your live location is never shared.",
+        "patrolNotSaved" to "The patrol is not saved yet",
         "openSettings" to "Open Settings",
         "cameraStarting" to "Starting camera…",
         "cameraDenied" to "Camera access denied. Enable it in Settings.",
@@ -907,6 +909,7 @@ private fun ruStrings() = AppStrings(
         "patrolKeepPrivate" to "Оставить приватным",
         "patrolPublish" to "Опубликовать",
         "patrolPublishBody" to "Прогулка сохранена на телефоне. Опубликуй, чтобы поделиться маршрутом с сообществом — твоя геопозиция в реальном времени никогда не передаётся.",
+        "patrolNotSaved" to "Патруль ещё не сохранён",
         "openSettings" to "Открыть настройки",
         "cameraStarting" to "Запуск камеры…",
         "cameraDenied" to "Доступ к камере запрещён. Включите его в Настройках.",
@@ -1222,6 +1225,7 @@ private fun trStrings() = AppStrings(
         "patrolKeepPrivate" to "Özel tut",
         "patrolPublish" to "Yayınla",
         "patrolPublishBody" to "Yürüyüşün telefonunda kaydedildi. Rotayı toplulukla paylaşmak için yayınla — canlı konumun asla paylaşılmaz.",
+        "patrolNotSaved" to "Devriye henüz kaydedilmedi",
         "openSettings" to "Ayarları aç",
         "cameraStarting" to "Kamera başlatılıyor…",
         "cameraDenied" to "Kamera erişimi reddedildi. Ayarlar'dan etkinleştirin.",

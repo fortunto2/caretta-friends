@@ -63,6 +63,28 @@ class RepositorySaveTest {
         assertEquals(id, phone.cloud.pushedNests.await().id, "a refused record was uploaded")
     }
 
+    /** A walk can't be repeated: it counts as saved, and as shared, only once it is on disk. */
+    @Test
+    fun a_patrol_on_a_full_phone_is_refused_and_can_be_saved_again() = runBlocking<Unit> {
+        phone.install(installedState())
+        val repo = phone.launch()
+        phone.disk.full = true
+        assertNull(repo.addPatrol("osm-1", 1500, listOf(TEST_POINT), 600))
+        assertTrue(repo.state.value.patrols.isEmpty(), "a walk that isn't on disk was shown as saved")
+        assertEquals(0, repo.state.value.profile.patrols)
+
+        phone.disk.full = false
+        val id = assertNotNull(repo.addPatrol("osm-1", 1500, listOf(TEST_POINT), 600))
+        assertEquals(listOf(TEST_POINT), phone.stateOnDisk()?.patrols?.single { it.id == id }?.track)
+
+        phone.disk.full = true
+        assertEquals(SaveOutcome.NOT_WRITTEN, repo.publishPatrol(id))
+        assertEquals(false, repo.state.value.patrols.single().published)
+        phone.disk.full = false
+        assertEquals(SaveOutcome.SAVED, repo.publishPatrol(id))
+        assertEquals(true, phone.stateOnDisk()?.patrols?.single()?.published)
+    }
+
     /** The record lands, then sync changes something and the last free space goes, both before the
      *  record is shown. "Not saved" would be false: entered again, it would be there twice. */
     @Test

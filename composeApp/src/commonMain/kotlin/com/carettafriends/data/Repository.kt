@@ -910,12 +910,14 @@ class CarettaRepository internal constructor(
         }
     }
 
-    /** Save a recorded patrol (GPS track). Stays ON-DEVICE ONLY until [publishPatrol] — no live sharing. */
-    fun addPatrol(beachId: String, meters: Int, track: List<GeoPoint>, durationSec: Int): String {
+    /** Save a recorded patrol (GPS track). Stays ON-DEVICE ONLY until [publishPatrol] — no live sharing.
+     *  Returns its id once it is on disk, or null if it couldn't be stored: the walk can't be repeated,
+     *  so the caller keeps it and offers to save again. */
+    suspend fun addPatrol(beachId: String, meters: Int, track: List<GeoPoint>, durationSec: Int): String? {
         val id = nextId("p")
         val by = _state.value.profile.displayName
         val p = Patrol(id, beachId, meters, "Today", by, track = track, durationSec = durationSec)
-        _state.update { s ->
+        val outcome = commit({ s ->
             s.copy(
                 patrols = s.patrols + p,
                 profile = s.profile.copy(
@@ -923,21 +925,18 @@ class CarettaRepository internal constructor(
                     kmWalked = s.profile.kmWalked + meters / 1000.0,
                 ),
             )
-        }
-        return id
+        }) {}
+        return if (outcome == SaveOutcome.SAVED) id else null
     }
 
     /** Publish a recorded patrol → only now may it sync to the cloud (safety: routes aren't shared live). */
-    fun publishPatrol(id: String) {
-        _state.update { s ->
-            if (s.patrols.none { it.id == id }) return@update s
-            s.copy(
-                patrols = s.patrols.map { if (it.id == id) it.copy(published = true) else it },
-                unsent = s.waiting.copy(patrols = s.waiting.patrols + id),
-            )
-        }
-        recordsWaiting.trySend(Unit)
-    }
+    suspend fun publishPatrol(id: String): SaveOutcome = commit({ s ->
+        if (s.patrols.none { it.id == id }) return@commit s
+        s.copy(
+            patrols = s.patrols.map { if (it.id == id) it.copy(published = true) else it },
+            unsent = s.waiting.copy(patrols = s.waiting.patrols + id),
+        )
+    }) { recordsWaiting.trySend(Unit) }
 
     /** Most-recent patrol (for the map status pill), or null if none recorded yet. */
     fun lastPatrol(): Patrol? = _state.value.patrols.lastOrNull()

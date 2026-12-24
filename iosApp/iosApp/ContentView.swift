@@ -178,6 +178,34 @@ struct MapTab: View {
     @StateObject private var deviceLoc = DeviceLocation()
     @State private var savedPatrolId: String? = nil
     @State private var showPublish = false
+    /// A finished walk stays here until the phone has stored it: it can't be walked again.
+    @State private var unsavedWalk: (trackCsv: String, meters: Int, seconds: Int)? = nil
+    @State private var savingWalk = false
+    @State private var showWalkNotSaved = false
+
+    private func saveWalk() {
+        guard let walk = unsavedWalk, !savingWalk else { return }
+        savingWalk = true
+        IosEntryKt.savePatrol(meters: Int32(walk.meters), seconds: Int32(walk.seconds), trackCsv: walk.trackCsv) { id in
+            savingWalk = false
+            if id != nil { unsavedWalk = nil }
+            savedPatrolId = id
+            reload()
+            afterAlert { if id != nil { showPublish = true } else { showWalkNotSaved = true } }
+        }
+    }
+
+    private func publishWalk() {
+        guard let id = savedPatrolId else { return }
+        IosEntryKt.publishPatrol(id: id) { ok in
+            if !ok.boolValue { afterAlert { showWalkNotSaved = true } }
+        }
+    }
+
+    /// SwiftUI drops an alert that is asked for while the one before it is still sliding away.
+    private func afterAlert(_ show: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: show)
+    }
     @State private var tappedBeach: TappedBeach? = nil
     @State private var air: IosAir? = nil
     @State private var airExpanded = false
@@ -350,15 +378,15 @@ struct MapTab: View {
                         if IosEntryKt.canRecordPatrol() {
                             Button {
                                 if patrol.isRecording {
-                                    let r = patrol.stop()
-                                    savedPatrolId = IosEntryKt.savePatrol(meters: Int32(r.meters), seconds: Int32(r.seconds), trackCsv: r.trackCsv)
-                                    reload()
-                                    showPublish = true
+                                    unsavedWalk = patrol.stop()
+                                    saveWalk()
+                                } else if unsavedWalk != nil {
+                                    saveWalk()
                                 } else {
                                     patrol.start()
                                 }
                             } label: {
-                                Image(systemName: patrol.isRecording ? "stop.fill" : "figure.walk")
+                                Image(systemName: patrol.isRecording ? "stop.fill" : unsavedWalk != nil ? "square.and.arrow.down" : "figure.walk")
                                     .font(.title3.weight(.semibold))
                                     .foregroundColor(patrol.isRecording ? .white : Color.cfDeep)
                                     .frame(width: 44, height: 44)
@@ -459,9 +487,15 @@ struct MapTab: View {
         }
         .alert(strings.patrolPublishTitle, isPresented: $showPublish) {
             Button(strings.patrolKeepPrivate, role: .cancel) {}
-            Button(strings.patrolPublish) { if let id = savedPatrolId { IosEntryKt.publishPatrol(id: id) } }
+            Button(strings.patrolPublish) { publishWalk() }
         } message: {
             Text(strings.patrolPublishBody)
+        }
+        .alert(strings.patrolNotSaved, isPresented: $showWalkNotSaved) {
+            Button(strings.close, role: .cancel) {}
+            Button(strings.save) { if unsavedWalk != nil { saveWalk() } else { publishWalk() } }
+        } message: {
+            Text(strings.saveFailed)
         }
     }
 
