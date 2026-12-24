@@ -47,7 +47,7 @@ for t in nests markers; do
 done
 sql -d postgres -c 'create database after template before'
 # On Supabase the migrations run as an owner who is not a superuser, so the first run here does too.
-sql -d after -c 'create role hosted_owner; grant all on schema public to hosted_owner' \
+sql -d after -c 'create role hosted_owner; grant all on schema public to hosted_owner; grant usage on schema auth to hosted_owner' \
     -c 'alter table nests owner to hosted_owner; alter table markers owner to hosted_owner; alter view beach_nest_stats owner to hosted_owner'
 for f in migrations/*.sql; do if [[ $(basename "$f") > 0011_ ]]; then sql -d after -c 'set role hosted_owner' -f "$f"; fi; done
 sql -d after -f migrations/0011_private_nest_reads.sql
