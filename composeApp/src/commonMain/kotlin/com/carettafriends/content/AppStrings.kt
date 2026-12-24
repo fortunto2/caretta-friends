@@ -317,6 +317,8 @@ class AppStrings(private val m: Map<String, String>, val months: List<String>) {
     val offBeachBody: String get() = m.getValue("offBeachBody")
     val offBeachSearch: String get() = m.getValue("offBeachSearch")
     val offBeachNoneFound: String get() = m.getValue("offBeachNoneFound")
+    val offBeachSave: String get() = m.getValue("offBeachSave")
+    val shoreUnchecked: String get() = m.getValue("shoreUnchecked")
 
     // Profile — "my nests" and the name nudge.
     val myNests: String get() = m.getValue("myNests")
@@ -635,9 +637,11 @@ private fun enStrings() = AppStrings(
         "noDateWarn" to "⚠️ This photo has no date, or one more than a month old. The found date stays unknown; if you know the day, set it under More details.",
         "offBeachWarn" to "⛔ Not on the shore — %s from the sea",
         "offBeachTitle" to "This photo isn't on a beach",
-        "offBeachBody" to "Turtles nest on sand, at the water's edge. This photo was taken %s from the sea, so it can't be saved as a nest — record it where the nest is.\n\nIf you are on the shore and the map disagrees, check this spot.",
+        "offBeachBody" to "Turtles nest on sand, at the water's edge. This photo was taken %s from the sea. Record a nest where it is.\n\nIf you are on the shore and the map disagrees, check this spot, or save the nest now as unconfirmed: it is checked once there is signal.",
         "offBeachSearch" to "Check this spot",
-        "offBeachNoneFound" to "The map has no shore here.",
+        "offBeachNoneFound" to "Couldn't confirm a shore here.",
+        "offBeachSave" to "Save as unconfirmed",
+        "shoreUnchecked" to "The map shows no shore at this spot, so the nest is unconfirmed. The app checks again when there is signal.",
         "myNests" to "My nests",
         "myNestsEmpty" to "Photograph a nest and it appears here.",
         "nameNudge" to "Add your name — your finds get credited to you",
@@ -953,9 +957,11 @@ private fun ruStrings() = AppStrings(
         "noDateWarn" to "⚠️ У фото нет даты, или ей больше месяца. Дата находки останется неизвестной; если знаете день, укажите его в разделе «Подробнее».",
         "offBeachWarn" to "⛔ Не на берегу — %s до моря",
         "offBeachTitle" to "Фото снято не на пляже",
-        "offBeachBody" to "Черепахи откладывают яйца на песке у воды. Это фото снято в %s от моря, поэтому сохранить его как гнездо нельзя — снимите кладку на месте.\n\nЕсли вы на берегу, а карта считает иначе, проверьте это место.",
+        "offBeachBody" to "Черепахи откладывают яйца на песке у воды. Это фото снято в %s от моря. Снимайте кладку на месте.\n\nЕсли вы на берегу, а карта считает иначе, проверьте это место или сохраните гнездо сейчас как неподтверждённое: проверим, когда появится связь.",
         "offBeachSearch" to "Проверить это место",
-        "offBeachNoneFound" to "На карте здесь нет берега.",
+        "offBeachNoneFound" to "Не удалось подтвердить, что здесь берег.",
+        "offBeachSave" to "Сохранить как неподтверждённое",
+        "shoreUnchecked" to "На карте в этом месте нет берега, поэтому гнездо не подтверждено. Приложение проверит ещё раз, когда будет связь.",
         "myNests" to "Мои гнёзда",
         "myNestsEmpty" to "Сфотографируйте гнездо — оно появится здесь.",
         "nameNudge" to "Укажите имя — находки будут подписаны вами",
@@ -1271,9 +1277,11 @@ private fun trStrings() = AppStrings(
         "noDateWarn" to "⚠️ Fotoğrafta tarih yok ya da bir aydan eski. Buluş tarihi bilinmiyor olarak kalır; günü biliyorsanız Daha fazla bölümünde girin.",
         "offBeachWarn" to "⛔ Kıyıda değil — denize %s",
         "offBeachTitle" to "Bu fotoğraf plajda çekilmemiş",
-        "offBeachBody" to "Kaplumbağalar su kenarındaki kuma yuva yapar. Bu fotoğraf denizden %s uzakta çekilmiş, bu yüzden yuva olarak kaydedilemez — yuvayı yerinde fotoğraflayın.\n\nKıyıdaysanız ve harita aksini söylüyorsa, burayı kontrol edin.",
+        "offBeachBody" to "Kaplumbağalar su kenarındaki kuma yuva yapar. Bu fotoğraf denizden %s uzakta çekilmiş. Yuvayı yerinde fotoğraflayın.\n\nKıyıdaysanız ve harita aksini söylüyorsa, burayı kontrol edin ya da yuvayı şimdi onaysız kaydedin: bağlantı gelince kontrol edilir.",
         "offBeachSearch" to "Burayı kontrol et",
-        "offBeachNoneFound" to "Haritada burada kıyı yok.",
+        "offBeachNoneFound" to "Burada kıyı olduğu doğrulanamadı.",
+        "offBeachSave" to "Onaysız kaydet",
+        "shoreUnchecked" to "Haritada bu noktada kıyı görünmüyor, bu yüzden yuva onaysız. Bağlantı olunca uygulama yeniden kontrol eder.",
         "myNests" to "Yuvalarım",
         "myNestsEmpty" to "Bir yuva fotoğraflayın, burada görünsün.",
         "nameNudge" to "Adınızı ekleyin — bulduklarınız size yazılsın",

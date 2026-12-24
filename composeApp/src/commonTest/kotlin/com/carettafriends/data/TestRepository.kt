@@ -9,6 +9,7 @@ import com.carettafriends.domain.Nest
 import com.carettafriends.domain.NestStatus
 import com.carettafriends.domain.Patrol
 import com.carettafriends.domain.Profile
+import com.carettafriends.domain.ProtectedArea
 import com.carettafriends.domain.ProtectionLevel
 import com.carettafriends.domain.SimpleMarker
 import com.carettafriends.domain.Visibility
@@ -49,6 +50,7 @@ internal class TestPhone(val cloud: FakeCloud = FakeCloud()) {
         cloud: FakeCloud = this.cloud,
         networkRetryMs: Long = 3_600_000,
         photos: PhotoStorage = NoPhotos,
+        map: ShoreMap = NoMap,
     ): CarettaRepository {
         val repo = CarettaRepository(
             store = store,
@@ -56,6 +58,7 @@ internal class TestPhone(val cloud: FakeCloud = FakeCloud()) {
             cloud = cloud,
             photos = photos,
             airQuality = null,
+            beachDiscovery = map,
             networkRetryMs = networkRetryMs,
             track = { _, _ -> },
         )
@@ -112,8 +115,11 @@ internal fun crawl(id: String, code: String, owner: String? = "someone-else"): N
 internal suspend fun CarettaRepository.recordCrawl(
     photo: Path? = null,
     foundDate: LocalDate? = today(),
+    point: GeoPoint = TEST_POINT,
+    locationSource: LocationSource = LocationSource.NONE,
+    onShore: Boolean = true,
 ): String? = addNest(
-    point = TEST_POINT,
+    point = point,
     beachId = "osm-1",
     isNest = false,
     exposure = null,
@@ -121,9 +127,10 @@ internal suspend fun CarettaRepository.recordCrawl(
     clutchSizeEst = null,
     hasPhoto = photo != null,
     photoPath = photo?.toString(),
-    locationSource = LocationSource.NONE,
+    locationSource = locationSource,
     visibility = Visibility.PUBLIC,
     foundDate = foundDate,
+    onShore = onShore,
 )
 
 internal suspend fun eventually(what: String, check: suspend () -> Boolean) = try {
@@ -201,4 +208,11 @@ internal class FakeAuth : AuthBackend {
 private object NoPhotos : PhotoStorage {
     override suspend fun upload(path: String, bytes: ByteArray): String? = null
     override suspend fun download(path: String): ByteArray? = null
+}
+
+/** OpenStreetMap out of reach, as on a beach without a signal. */
+private object NoMap : ShoreMap {
+    override suspend fun nearby(lat: Double, lng: Double, radiusM: Int, communityId: String, areas: List<ProtectedArea>): List<Beach> =
+        error("no connection")
+    override suspend fun coastlineNear(lat: Double, lng: Double, radiusM: Int): List<List<GeoPoint>> = error("no connection")
 }

@@ -386,9 +386,16 @@ fun AddNestScreen(
                     visibility = visibility,
                     foundDate = foundDate,
                     note = noteText,
+                    onShore = offBeachM == null,
                     photoHash = photoHash,
                 )
             }
+        }
+        // The same photo sent twice, or a nest already marked on this patch of sand →
+        // ask instead of quietly minting a second record for one nest.
+        val saveUnlessDuplicate = {
+            val hit = repo.findDuplicate(shownPoint, photoHash, hasFix = fixPoint != null)
+            if (hit == null) saveNest() else duplicate = hit
         }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 15.dp).padding(top = 8.dp, bottom = 14.dp),
@@ -414,10 +421,7 @@ fun AddNestScreen(
                     beachSearchFailed = false
                     offBeachAsk = true
                 } else {
-                    // The same photo sent twice, or a nest already marked on this patch of sand →
-                    // ask instead of quietly minting a second record for one nest.
-                    val hit = repo.findDuplicate(shownPoint, photoHash, hasFix = fixPoint != null)
-                    if (hit == null) saveNest() else duplicate = hit
+                    saveUnlessDuplicate()
                 }
             }
         }
@@ -466,9 +470,9 @@ fun AddNestScreen(
             )
         }
 
-        // Not on a beach — refused, with the one legitimate reason this happens offered as the way
-        // out: a real beach the app hasn't discovered yet (start-up discovery only sweeps the
-        // community's own coast, so the next bay over is unknown until someone asks for it).
+        // Not on a beach, as far as the app knows. It may be a photo taken at home, or a real beach it
+        // hasn't discovered yet (start-up discovery only sweeps the community's own coast). Asking the
+        // map needs a signal, so the nest can also be saved as it is, unconfirmed, and checked later.
         if (offBeachAsk && fixPoint != null && offBeachM != null) {
             PlatformChoiceDialog(
                 title = s.offBeachTitle,
@@ -481,7 +485,7 @@ fun AddNestScreen(
                         scope.launch {
                             val onShore = repo.discoverBeachAt(fixPoint)
                             searchingBeach = false
-                            if (onShore) {
+                            if (onShore == true) {
                                 draft.photo?.let { draft = draft.withPhoto(it, repo.state.value) }
                             } else {
                                 // Re-open with the verdict: the platform dialog closed on the tap.
@@ -490,6 +494,7 @@ fun AddNestScreen(
                             }
                         }
                     },
+                    DialogAction(s.offBeachSave) { saveUnlessDuplicate() },
                     DialogAction(s.cancel, DialogStyle.CANCEL),
                 ),
                 onDismiss = { offBeachAsk = false },

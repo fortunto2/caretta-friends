@@ -20,7 +20,7 @@ import kotlinx.serialization.json.Json
  * appear AUTOMATICALLY for any coastal city — no hand-entered per-city lists. Offline-first: called
  * best-effort when online; results are merged into (and cached by) the app state.
  */
-class BeachDiscovery {
+internal class BeachDiscovery : ShoreMap {
     private val json = Json { ignoreUnknownKeys = true }
     private val http = HttpClient {
         // Overpass computes server-side and can take 15-25s → generous socket read timeout.
@@ -34,7 +34,7 @@ class BeachDiscovery {
     /** Named beaches within [radiusM] of (lat,lng), as [Beach] rows tied to [communityId].
      *  Each carries its OSM sand POLYGON (`out geom`) so the map highlights the real beach outline
      *  instead of a point pin (whose centroid can land inland). */
-    suspend fun nearby(lat: Double, lng: Double, radiusM: Int, communityId: String, areas: List<ProtectedArea>): List<Beach> {
+    override suspend fun nearby(lat: Double, lng: Double, radiusM: Int, communityId: String, areas: List<ProtectedArea>): List<Beach> {
         // nwr = node+way+relation (some beaches, e.g. Koru, are relations). `out geom` returns the
         // full geometry (way node coords / relation members). POST raw QL + manual parse.
         val query = "[out:json][timeout:25];nwr[\"natural\"=\"beach\"](around:$radiusM,$lat,$lng);out geom tags;"
@@ -79,7 +79,7 @@ class BeachDiscovery {
      * Cached in app state like beaches: ~1000 points for a whole district, fetched once, then the
      * check runs offline on a dark beach with no signal.
      */
-    suspend fun coastlineNear(lat: Double, lng: Double, radiusM: Int): List<List<GeoPoint>> {
+    override suspend fun coastlineNear(lat: Double, lng: Double, radiusM: Int): List<List<GeoPoint>> {
         val query = "[out:json][timeout:25];way[\"natural\"=\"coastline\"](around:$radiusM,$lat,$lng);out geom;"
         val body = http.post("https://overpass-api.de/api/interpreter") {
             header("User-Agent", "CarettaFriends/1.0 (sea-turtle nest monitoring)")

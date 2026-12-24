@@ -47,6 +47,8 @@ internal fun mergeNest(base: Nest?, local: Nest, remote: Nest): Nest {
     return remote.copy(
         foundDate = foundDate,
         foundDateKnown = foundDateKnown,
+        confidence = pick { it.confidence },
+        beachId = pick { it.beachId },
         status = if (local.status in LIFECYCLE && remote.status in LIFECYCLE) {
             maxOf(local.status, remote.status, compareBy { LIFECYCLE.indexOf(it) })
         } else {

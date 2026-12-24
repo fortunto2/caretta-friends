@@ -262,6 +262,8 @@ data class Nest(
     val point: GeoPoint,
     val species: Species = Species.CARETTA_CARETTA,
     val isNest: Boolean = true,             // false = false crawl
+    /** Unconfirmed also when the photo has a place, but no shore is known there yet: see
+     *  [awaitsShoreCheck]. */
     val confidence: NestConfidence = NestConfidence.UNCONFIRMED,
     val visibility: Visibility = Visibility.PUBLIC,
     val foundDate: LocalDate,
@@ -292,7 +294,12 @@ data class Nest(
     /** When a volunteer last changed this nest, by the phone's clock. It decides between two changes of
      *  the same thing in `mergeNest`; weather and photo uploads don't move it. */
     val updatedAtMillis: Long = 0L,
-)
+) {
+    /** It has its photo and its place, and is unconfirmed only because no shore was known there. */
+    val awaitsShoreCheck: Boolean
+        get() = confidence == NestConfidence.UNCONFIRMED && photos.isNotEmpty() &&
+            (locationSource == LocationSource.PHOTO_EXIF || locationSource == LocationSource.DEVICE_GPS)
+}
 
 @Serializable
 data class Fact(val id: String, val emoji: String, val title: String)

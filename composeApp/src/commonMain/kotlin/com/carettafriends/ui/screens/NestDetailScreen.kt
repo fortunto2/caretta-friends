@@ -238,6 +238,8 @@ fun NestDetailScreen(
                 NoticeBox(lookAlikeText(it, state, s), c.muted)
             }
 
+            if (n.awaitsShoreCheck) NoticeBox(s.shoreUnchecked, c.warn)
+
             // Unconfirmed banner (informational — a nest is confirmed by adding a photo/observation).
             // Only nag when there's genuinely no photo — a photographed nest (even without precise GPS)
             // shouldn't be told it "needs a photo".

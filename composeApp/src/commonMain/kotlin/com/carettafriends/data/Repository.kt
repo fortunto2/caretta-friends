@@ -213,12 +213,12 @@ class CarettaRepository internal constructor(
     private val cloud: CloudBackend = SupabaseCloud(auth),
     private val photos: PhotoStorage = R2PhotoStorage(auth),
     private val airQuality: AirQualityService? = AirQualityService(),
+    private val beachDiscovery: ShoreMap = BeachDiscovery(),
     private val networkRetryMs: Long = NETWORK_RETRY_MS,
     private val track: (String, Map<String, String>) -> Unit = { name, props -> Analytics.track(name, props) },
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val beachDiscovery = BeachDiscovery()
     private val weather = WeatherService()
     /** Change it only with `update` (or [commit]): sync, weather and uploads run beside the
      *  volunteer, and a copy made from an earlier read would erase what they just recorded. The
@@ -242,6 +242,9 @@ class CarettaRepository internal constructor(
 
     /** Photos storage won't take. Not sent again until the app restarts: they are megabytes each. */
     private val refusedPhotos = mutableSetOf<String>()
+
+    /** Nests the map has no shore for. Not asked about again until the app restarts. */
+    private val shorelessNests = mutableSetOf<String>()
 
     init {
         // Photos are drawn from list rows that have no repository in hand — hand the resolver its
@@ -410,6 +413,7 @@ class CarettaRepository internal constructor(
         }
         // Once-a-day TSP temperature accrual for incubating nests (best-effort, after the merge).
         runCatching { refreshNestTemps() }
+        recheckShores()
         return pulled
     }
 
@@ -461,28 +465,41 @@ class CarettaRepository internal constructor(
      *
      * The escape hatch behind "this photo isn't on a beach": start-up discovery only sweeps the
      * community's own coast, so a volunteer who walks one bay further finds their beach unknown to
-     * the app and their nest refused. Returns the beach the point now sits on, or null if OSM knows
-     * of no sand there either — in which case the point really isn't on a beach.
+     * the app and their nest unconfirmed. True if the point is on a shore, false if the map has none
+     * there, null if the map couldn't be reached and there is no telling.
      */
-    suspend fun discoverBeachAt(point: GeoPoint): Boolean {
+    suspend fun discoverBeachAt(point: GeoPoint): Boolean? {
         val cid = _state.value.community.id
         val found = runCatching {
             beachDiscovery.nearby(point.lat, point.lng, 3_000, cid, _state.value.protectedAreas)
-        }.getOrDefault(emptyList())
-        val coast = runCatching { beachDiscovery.coastlineNear(point.lat, point.lng, 5_000) }
-            .getOrDefault(emptyList())
-        // The state collector persists; no explicit save needed here.
-        val s = _state.updateAndGet { s ->
-            s.copy(
-                beaches = if (found.isEmpty()) {
-                    s.beaches
-                } else {
-                    normalizeBeaches(mergeById(s.beaches, found) { it.id }, cid)
-                },
-                shoreline = if (coast.isEmpty()) s.shoreline else s.shoreline + coast,
-            )
         }
-        return (metersFromNestingGround(point, s.beaches, s.shoreline) ?: 0.0) <= 0.0
+        val coast = runCatching { beachDiscovery.coastlineNear(point.lat, point.lng, 5_000) }
+        // The state collector persists; no explicit save needed here.
+        val s = _state.updateAndGet { it.withShore(found.getOrDefault(emptyList()), coast.getOrDefault(emptyList())) }
+        return when {
+            metersFromNestingGround(point, s.beaches, s.shoreline) == 0.0 -> true
+            found.isSuccess && coast.isSuccess -> false
+            else -> null
+        }
+    }
+
+    /** Confirm the nests saved where no shore was known, as far as the map can now be asked. */
+    private suspend fun recheckShores() {
+        val confirm = {
+            val s = _state.value
+            s.shoreFound().forEach { nest -> update(nest.id) { it.confirmedOnShore(s.beaches) } }
+        }
+        confirm()
+        val s = _state.value
+        for (nest in s.nests.filter { it.awaitsShoreCheck && s.canEdit(it) && it.id !in shorelessNests }) {
+            // Its neighbour may have brought this shore along.
+            if (_state.value.nest(nest.id)?.awaitsShoreCheck != true) continue
+            when (discoverBeachAt(nest.point)) {
+                true -> confirm()
+                false -> shorelessNests += nest.id
+                null -> return      // no connection: the rest can wait too
+            }
+        }
     }
 
     /** Record the current auth uid as mine. Kept as a SET: an anonymous volunteer who later saves
@@ -682,13 +699,15 @@ class CarettaRepository internal constructor(
         foundDate: LocalDate? = today(),
         /** Optional note/description the volunteer adds at first sighting → first comment on the nest. */
         note: String = "",
+        /** False: the map has no shore there, so the nest waits for [recheckShores] to confirm it. */
+        onShore: Boolean = true,
         /** Identity of the source image, for duplicate detection (see [PendingPhoto.hash]). */
         photoHash: String? = null,
     ): String? {
         val s = _state.value
         val found = (foundDate ?: today()).coerceIn(today().minus(DatePeriod(days = MAX_BACKDATE_DAYS)), today())
         val (fLow, fHigh, inc) = predictTsd(exposure)
-        val confirmed = hasPhoto && (locationSource == LocationSource.PHOTO_EXIF || locationSource == LocationSource.DEVICE_GPS)
+        val confirmed = onShore && hasPhoto && (locationSource == LocationSource.PHOTO_EXIF || locationSource == LocationSource.DEVICE_GPS)
         val id = nextId("nest")
         val now = nowMillis()
         val owner = myUserId()
