@@ -322,13 +322,18 @@ class CarettaRepository internal constructor(
         }
 
     private fun writeThenPublish(change: (AppState) -> AppState?): SaveOutcome {
+        var stored = false
         while (true) {
             val before = _state.value
             val after = change(before) ?: return SaveOutcome.NEST_GONE
-            if (!write(after)) return SaveOutcome.NOT_WRITTEN
+            val written = write(after)
+            // Once an earlier round put the record on disk it is saved: calling that a failure would
+            // have the volunteer enter it twice. What changed around it is left to the background saver.
+            if (!written && !stored) return SaveOutcome.NOT_WRITTEN
+            stored = true
             // Something else changed the state during the write: redo the change on top of that.
             if (_state.compareAndSet(before, after)) {
-                saved = after
+                if (written) saved = after
                 return SaveOutcome.SAVED
             }
         }

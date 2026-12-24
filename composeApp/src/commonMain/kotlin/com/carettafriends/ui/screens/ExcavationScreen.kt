@@ -66,7 +66,8 @@ fun ExcavationScreen(nest: Nest, repo: CarettaRepository, lang: String, onBack: 
     var pipped by remember { mutableStateOf(seed?.pipped ?: 0) }
     var inNest by remember { mutableStateOf(seed?.inNest ?: 0) }
     var helpedOut by remember { mutableStateOf(seed?.helpedOut ?: 0) }
-    var celebrating by remember { mutableStateOf(false) }
+    // What was saved, not what the counters say by now: they stay live while the save is under way.
+    var celebrating by remember { mutableStateOf<Excavation?>(null) }
     val form = rememberFormSave()
     // Official record fields (tutanak): who did it (defaults to the person filling this in) + the date.
     var team by remember { mutableStateOf(seed?.team?.ifBlank { null } ?: repo.state.value.profile.displayName) }
@@ -181,13 +182,13 @@ fun ExcavationScreen(nest: Nest, repo: CarettaRepository, lang: String, onBack: 
 
             SaveFailure(form, s)
             PrimaryButton(s.excFinish, enabled = !form.locked) {
-                form.run({ celebrating = true }) { repo.setExcavation(nest.id, exc) }
+                form.run({ celebrating = exc }) { repo.setExcavation(nest.id, exc) }
             }
         }
     }
 
     // Celebratory send-off — this is the emotional peak (nest excavated, babies to the sea).
-    if (celebrating) {
+    celebrating?.let { saved ->
         Dialog(onDismissRequest = { onBack() }) {
             Box(
                 Modifier.clip(RoundedCornerShape(24.dp))
@@ -195,10 +196,10 @@ fun ExcavationScreen(nest: Nest, repo: CarettaRepository, lang: String, onBack: 
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (exc.hatchlingsToSea > 0) {
+                    if (saved.hatchlingsToSea > 0) {
                         // A real payoff — hatchlings made it to the sea.
                         Text("🎉", fontSize = 46.sp)
-                        Text("${exc.hatchlingsToSea}", color = Color.White, fontSize = 52.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("${saved.hatchlingsToSea}", color = Color.White, fontSize = 52.sp, fontWeight = FontWeight.ExtraBold)
                         Text(s.hatchlingsReached, color = Color.White.copy(alpha = 0.92f), fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     } else {
                         // A failed / predated nest — no confetti; thank the volunteer for the record.

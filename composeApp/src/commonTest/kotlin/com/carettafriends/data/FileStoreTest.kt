@@ -114,6 +114,7 @@ class FileStoreTest {
 internal class FaultyFileSystem(delegate: FileSystem) : ForwardingFileSystem(delegate) {
     var full = false
     var renamesLeft = Int.MAX_VALUE
+    var afterRename: (Path) -> Unit = {}
     private var dead = false
 
     private fun checkAlive() {
@@ -141,6 +142,7 @@ internal class FaultyFileSystem(delegate: FileSystem) : ForwardingFileSystem(del
         if (renamesLeft-- <= 0) dead = true
         checkAlive()
         super.atomicMove(source, target)
+        afterRename(target)
     }
 
     override fun delete(path: Path, mustExist: Boolean) {

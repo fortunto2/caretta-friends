@@ -15,7 +15,6 @@ import okio.FileSystem
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -56,12 +55,35 @@ class RepositorySaveTest {
         assertEquals(listOf("old"), repo.state.value.nests.map { it.id })
         assertTrue(repo.state.value.nest("old")!!.updates.isEmpty())
         assertTrue(repo.state.value.markers.isEmpty())
-        assertFalse(phone.cloud.pushedNests.isCompleted, "a refused record was uploaded")
         assertNotNull(phone.stateOnDisk()?.nest("old"), "the failed save damaged the stored state")
 
         phone.disk.full = false
         val id = assertNotNull(repo.recordCrawl())
         assertNotNull(phone.stateOnDisk()?.nest(id))
+        assertEquals(id, phone.cloud.pushedNests.await().id, "a refused record was uploaded")
+    }
+
+    /** The record lands, then sync changes something and the last free space goes, both before the
+     *  record is shown. "Not saved" would be false: entered again, it would be there twice. */
+    @Test
+    fun a_record_that_reached_the_disk_is_never_reported_as_refused() = runBlocking<Unit> {
+        phone.install(installedState(listOf(crawl("old", "GZP-7"))))
+        val repo = phone.launch()
+        phone.disk.afterRename = { target ->
+            if (target.name == INSTALLED_STATE_FILE && "GZP-8" in FileSystem.SYSTEM.read(target) { readUtf8() } && !phone.disk.full) {
+                phone.disk.full = true
+                repo.toggleWatch("meanwhile")
+            }
+        }
+        val id = assertNotNull(repo.recordCrawl(), "the form says it is not saved, but it is on disk")
+        assertTrue(phone.disk.full, "nothing happened during the write")
+        assertNotNull(repo.state.value.nest(id))
+        assertNotNull(phone.stateOnDisk()?.nest(id))
+        assertTrue("meanwhile" in repo.state.value.profile.watchedNestIds)
+
+        phone.disk.afterRename = {}
+        phone.disk.full = false
+        eventually("the change made meanwhile is saved too") { phone.stateOnDisk() == repo.state.value }
     }
 
     /** The observation, the excavation, the status and the found date, each on a full phone and again
@@ -83,7 +105,6 @@ class RepositorySaveTest {
             assertEquals(SaveOutcome.NOT_WRITTEN, edit("old"), "edit $i")
             assertEquals(before, repo.state.value.nest("old"), "edit $i shows as recorded but isn't stored")
         }
-        assertFalse(phone.cloud.pushedNests.isCompleted, "a refused edit was uploaded")
         assertEquals(before, phone.stateOnDisk()?.nest("old"))
 
         phone.disk.full = false
@@ -92,6 +113,7 @@ class RepositorySaveTest {
             assertEquals(repo.state.value.nest("old"), phone.stateOnDisk()?.nest("old"), "edit $i isn't on disk")
         }
         val stored = assertNotNull(phone.stateOnDisk()?.nest("old"))
+        assertEquals(stored.updates.take(1), phone.cloud.pushedNests.await().updates, "a refused edit was uploaded")
         assertEquals(80, stored.excavation?.shells)
         assertEquals(yesterday, stored.foundDate)
         // Once each: the refused attempts left nothing behind.
