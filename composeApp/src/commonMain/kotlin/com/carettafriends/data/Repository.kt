@@ -16,7 +16,7 @@ import com.carettafriends.domain.NestStatus
 import com.carettafriends.domain.NestUpdate
 import com.carettafriends.domain.ObsCondition
 import com.carettafriends.domain.Patrol
-import com.carettafriends.domain.PendingPhotoRef
+import com.carettafriends.domain.PendingPhoto
 import com.carettafriends.domain.PhotoRef
 import com.carettafriends.domain.PhotoSource
 import com.carettafriends.domain.ProtectionLevel
@@ -53,11 +53,6 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.daysUntil
 import kotlinx.datetime.minus
 import kotlinx.datetime.todayIn
-
-/** A photo captured/picked by the native camera, waiting to be attached to a new nest.
- *  [hash] identifies the ORIGINAL image (see [com.carettafriends.domain.PhotoRef.hash]) so the same
- *  photo imported twice is recognized instead of becoming a second nest. */
-data class PendingPhoto(val path: String, val lat: Double?, val lng: Double?, val hash: String? = null)
 
 /** TSD prediction (qualitative V1 model, regional caveat — see design-spec / research). */
 fun predictTsd(exposure: SunExposure?): Triple<Int, Int, Int> = when (exposure) {
@@ -536,17 +531,11 @@ class CarettaRepository internal constructor(
 
     /** Set by the native camera (iOS); consumed by the add-nest form to prefill photo + location.
      *  Goes through the state so a form already on screen reacts to it. */
-    fun setPendingPhoto(photo: PendingPhoto?) {
-        val ref = photo?.let { PendingPhotoRef(it.path, it.lat, it.lng, it.hash) }
-        _state.update { it.copy(pendingPhoto = ref) }
-    }
+    fun setPendingPhoto(photo: PendingPhoto?) = _state.update { it.copy(pendingPhoto = photo) }
 
     /** Read-and-clear the photo waiting to be attached. */
-    fun takePendingPhoto(): PendingPhoto? {
-        val p = _state.getAndUpdate { if (it.pendingPhoto == null) it else it.copy(pendingPhoto = null) }
-            .pendingPhoto ?: return null
-        return PendingPhoto(p.path, p.lat, p.lng, p.hash)
-    }
+    fun takePendingPhoto(): PendingPhoto? =
+        _state.getAndUpdate { if (it.pendingPhoto == null) it else it.copy(pendingPhoto = null) }.pendingPhoto
 
     /** Request the map centre on [p] (e.g. from a nest's geo card). Reactive on Android (StateFlow),
      *  read as a snapshot on iOS. Transient in [AppState] — never persisted. */

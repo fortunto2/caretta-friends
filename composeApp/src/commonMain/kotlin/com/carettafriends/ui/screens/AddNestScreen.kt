@@ -42,29 +42,25 @@ import com.carettafriends.data.CarettaRepository
 import com.carettafriends.data.DuplicateHit
 import com.carettafriends.data.DuplicateReason
 import com.carettafriends.data.MAX_BACKDATE_DAYS
-import com.carettafriends.data.localDateOf
+import com.carettafriends.data.newFindDraft
 import com.carettafriends.data.today
 import com.carettafriends.domain.UpdateKind
 import kotlinx.coroutines.launch
-import kotlinx.datetime.toLocalDateTime
 import kotlinx.datetime.DatePeriod
-import kotlinx.datetime.daysUntil
 import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 import com.carettafriends.domain.AppState
 import com.carettafriends.domain.Beach
-import com.carettafriends.domain.GeoPoint
 import com.carettafriends.domain.LocationSource
 import com.carettafriends.domain.MarkerType
+import com.carettafriends.domain.PendingPhoto
 import com.carettafriends.domain.ProtectionLevel
 import com.carettafriends.domain.SunExposure
 import com.carettafriends.domain.ViolationKind
 import com.carettafriends.domain.Visibility
-import com.carettafriends.domain.beachAt
 import com.carettafriends.domain.distanceLabel
 import com.carettafriends.domain.distanceMeters
 import com.carettafriends.domain.metersFromNestingGround
-import com.carettafriends.domain.nearestBeach
 import com.carettafriends.ui.components.CarettaCard
 import com.carettafriends.ui.components.GhostButton
 import com.carettafriends.ui.components.LocalPhoto
@@ -99,36 +95,23 @@ fun AddNestScreen(
     // taken while this form is already open, which is the ordinary case: open the form, realise you
     // still need the picture, tap Camera. Reading it once at composition meant the screen had to be
     // rebuilt to see it, and everything typed was lost.
-    var pending by remember { mutableStateOf(repo.takePendingPhoto()) }
-    LaunchedEffect(state.pendingPhoto) {
-        repo.takePendingPhoto()?.let { pending = it }
-    }
+    var draft by remember { mutableStateOf(newFindDraft(repo.takePendingPhoto(), state)) }
+    // Every photo goes in here, wherever it comes from: the latest one replaces the one before it.
+    val attach = { photo: PendingPhoto -> draft = draft.withPhoto(photo, state) }
+    LaunchedEffect(state.pendingPhoto) { repo.takePendingPhoto()?.let(attach) }
     var markerType by remember { mutableStateOf(MarkerType.NEST) }
     var isNest by remember { mutableStateOf(true) }
-    // Gallery pick attaches a REAL photo file — WITH its EXIF location. Photos taken on a phone carry
-    // a GPS fix, and dropping it (as this screen used to) silently pinned imported nests to the beach
-    // centre, which is how several nests ended up stacked on one coordinate.
-    var galleryPhoto by remember { mutableStateOf<PickedPhoto?>(null) }
-    val galleryPick = rememberGalleryPicker { picked -> if (picked != null) galleryPhoto = picked }
+    val galleryPick = rememberGalleryPicker { picked -> picked?.let { attach(it.pending()) } }
     // Android captures through the system camera right here; iOS returns null and routes to its own
     // native camera screen via [onCamera].
-    val cameraCapture = rememberCameraCapture { shot -> if (shot != null) galleryPhoto = shot }
-    // ONE attached photo — the latest choice wins. Path, identity and coordinates all come from the
-    // same picture: reading them from different sources let a camera shot be saved at an old gallery
-    // photo's coordinates, and marked "confirmed".
-    val attached = galleryPhoto ?: pending?.let { PickedPhoto(it.path, null, it.lat, it.lng, it.hash) }
-    val photoPath = attached?.path
+    val cameraCapture = rememberCameraCapture { shot -> shot?.let { attach(it.pending()) } }
+    val photoPath = draft.photo?.path
     val hasPhoto = photoPath != null
-    val photoHash = attached?.hash
+    val photoHash = draft.photo?.hash
     // Nest location comes ONLY from the photo's GPS (EXIF) — nests are created by photographing
     // them on-site, never dropped by hand (avoids spam / bogus pins).
-    val fixPoint = remember(attached) {
-        val lat = attached?.lat
-        val lng = attached?.lng
-        if (lat != null && lng != null) GeoPoint(lat, lng) else null
-    }
+    val fixPoint = draft.photo?.fix
     var exposure by remember { mutableStateOf(SunExposure.PARTIAL) }
-    var beachManual by remember { mutableStateOf(false) }
     var pickingBeach by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
     var protection by remember { mutableStateOf(ProtectionLevel.NONE) }
@@ -138,22 +121,13 @@ fun AddNestScreen(
     var showPhotoMenu by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     var noteText by remember { mutableStateOf("") }
-    var foundDate by remember { mutableStateOf(com.carettafriends.data.today()) }
+    val foundDate = draft.foundDate
     // A nest this one looks like a repeat of — set on save, resolved by the volunteer.
     var duplicate by remember { mutableStateOf<DuplicateHit?>(null) }
     val isViolation = markerType == MarkerType.VIOLATION
-    // Turtles nest on beaches → bind every nest to a beach (→ community). Default = nearest to the
-    // photo location; the volunteer can override. Falls back to the first beach when there's no fix.
-    var selectedBeach by remember {
-        mutableStateOf(
-            // The beach the photo was actually taken ON, before the one whose centre happens to be
-            // nearest — neighbouring beaches here share a shoreline, and the longer one's centre can
-            // win over the sand the volunteer is standing on.
-            fixPoint?.let { beachAt(it, state.beaches)?.first ?: nearestBeach(it, state.beaches)?.first }
-                ?: state.beaches.firstOrNull { it.id == state.profile.homeBeachId }
-                ?: state.beaches.first(),
-        )
-    }
+    // Turtles nest on beaches → bind every nest to a beach (→ community). The photo's position picks
+    // it; the volunteer can override.
+    val selectedBeach = draft.beach
     val nearestDist = fixPoint?.let { distanceMeters(it, selectedBeach.center) }
     // Turtles nest on sand: a photo whose GPS puts it in town, inland, or in another country (an
     // imported screenshot, a simulator's default fix) is not a nest sighting and must not become one.
@@ -174,20 +148,6 @@ fun AddNestScreen(
 
     // Violations default to private (hidden from guests) — protects volunteers from retaliation.
     LaunchedEffect(markerType) { if (markerType == MarkerType.VIOLATION) visibility = Visibility.PRIVATE }
-
-    // A photo picked AFTER the screen opened brings its own location and capture date — re-home the
-    // nest on the beach it was actually taken on, and back-date it to the day it was shot.
-    LaunchedEffect(fixPoint) {
-        if (fixPoint != null && !beachManual) {
-            (beachAt(fixPoint, state.beaches)?.first ?: nearestBeach(fixPoint, state.beaches)?.first)
-                ?.let { selectedBeach = it }
-        }
-    }
-    LaunchedEffect(galleryPhoto) {
-        val shot = galleryPhoto?.exifEpochMillis?.let { localDateOf(it) } ?: return@LaunchedEffect
-        val oldest = today().minus(DatePeriod(days = MAX_BACKDATE_DAYS))
-        if (shot in oldest..today()) foundDate = shot
-    }
 
     Column(Modifier.fillMaxSize()) {
         TopBar(s.newMarker, onBack = onDone)
@@ -291,7 +251,7 @@ fun AddNestScreen(
                         Text(selectedBeach.name, color = c.deep, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
                         Text(
                             when {
-                                beachManual -> selectedBeach.city
+                                draft.beachPicked -> selectedBeach.city
                                 autoDetected -> "${s.detectedFrom} · ${nearestDist!!.toInt()} m"
                                 fixPoint == null -> s.noLocationYet
                                 else -> s.notRecognizedBeach
@@ -315,8 +275,7 @@ fun AddNestScreen(
                     actions = ordered.map { b ->
                         val away = fixPoint?.let { " · ${distanceLabel(distanceMeters(it, b.center))}" }.orEmpty()
                         choiceAction(b.name + away, b.id == selectedBeach.id) {
-                            selectedBeach = b
-                            beachManual = true
+                            draft = draft.withBeach(b)
                         }
                     } + DialogAction(s.cancel, DialogStyle.CANCEL),
                     onDismiss = { pickingBeach = false },
@@ -376,13 +335,13 @@ fun AddNestScreen(
                     SectionLabel(s.nestFoundDate)
                     val minDate = today().minus(DatePeriod(days = MAX_BACKDATE_DAYS))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        StepBtn("−") { if (foundDate > minDate) foundDate = foundDate.minus(DatePeriod(days = 1)) }
+                        StepBtn("−") { if (foundDate > minDate) draft = draft.withDate(foundDate.minus(DatePeriod(days = 1))) }
                         Text(
                             if (foundDate == today()) s.today else "${foundDate.dayOfMonth} ${s.months[foundDate.month.ordinal]}",
                             color = c.deep, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.weight(1f),
                         )
-                        StepBtn("+") { if (foundDate < today()) foundDate = foundDate.plus(DatePeriod(days = 1)) }
+                        StepBtn("+") { if (foundDate < today()) draft = draft.withDate(foundDate.plus(DatePeriod(days = 1))) }
                     }
                 }
             }
@@ -507,10 +466,7 @@ fun AddNestScreen(
                             val onShore = repo.discoverBeachAt(fixPoint)
                             searchingBeach = false
                             if (onShore) {
-                                beachAt(fixPoint, repo.state.value.beaches)?.first?.let {
-                                    selectedBeach = it
-                                    beachManual = false
-                                }
+                                draft.photo?.let { draft = draft.withPhoto(it, repo.state.value) }
                             } else {
                                 // Re-open with the verdict: the platform dialog closed on the tap.
                                 beachSearchFailed = true
@@ -562,6 +518,8 @@ private fun StepBtn(label: String, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) { Text(label, color = c.deep, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold) }
 }
+
+private fun PickedPhoto.pending() = PendingPhoto(path, lat, lng, hash, exifEpochMillis)
 
 /** Coordinate trimmed to ~4 decimals (≈11 m) for display. */
 private fun coord(v: Double): String = ((v * 10000).toLong() / 10000.0).toString()

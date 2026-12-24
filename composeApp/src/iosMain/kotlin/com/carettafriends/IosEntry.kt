@@ -7,9 +7,9 @@ import androidx.compose.ui.window.ComposeUIViewController
 import com.carettafriends.content.AppStrings
 import com.carettafriends.content.appStrings
 import com.carettafriends.data.CarettaRepository
-import com.carettafriends.data.PendingPhoto
 import com.carettafriends.data.SaveOutcome
 import com.carettafriends.domain.GeoPoint
+import com.carettafriends.domain.PendingPhoto
 import com.carettafriends.domain.nearestBeach
 import com.carettafriends.ui.components.EmptyHint
 import com.carettafriends.ui.screens.AddNestScreen

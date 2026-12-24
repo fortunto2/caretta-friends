@@ -32,9 +32,20 @@ enum class ProtectionLevel { NONE, MARKED, CAGED }
 @Serializable
 data class GeoPoint(val lat: Double, val lng: Double)
 
-/** A photo captured by the native camera, waiting to be attached — path, its GPS fix if the phone
- *  had one, and the identity of the source image (for duplicate detection). */
-data class PendingPhotoRef(val path: String, val lat: Double?, val lng: Double?, val hash: String?)
+/** A photo taken or picked, waiting to be attached to a record.
+ *  [hash] identifies the ORIGINAL image (see [PhotoRef.hash]) so the same photo imported twice is
+ *  recognized instead of becoming a second nest. */
+data class PendingPhoto(
+    val path: String,
+    val lat: Double?,
+    val lng: Double?,
+    val hash: String? = null,
+    /** When it was taken, or null if the photo doesn't say. */
+    val takenMillis: Long? = null,
+) {
+    /** Where it was taken, or null if that isn't known. */
+    val fix: GeoPoint? get() = if (lat != null && lng != null) GeoPoint(lat, lng) else null
+}
 
 /** The stand-in names every install starts with. They identify nobody, so they must never be used
  *  to decide who a nest belongs to (that bug put strangers' nests in everyone's profile). */
@@ -423,7 +434,7 @@ data class AppState(
      *  It lives in the state (not in a plain field) so a form ALREADY on screen sees it arrive —
      *  otherwise iOS had to rebuild the screen to read it, throwing away everything typed so far.
      *  Transient: a photo in flight must never survive a relaunch. */
-    @Transient val pendingPhoto: PendingPhotoRef? = null,
+    @Transient val pendingPhoto: PendingPhoto? = null,
 ) {
     fun beach(id: String): Beach? = beaches.firstOrNull { it.id == id }
     fun nest(id: String): Nest? = nests.firstOrNull { it.id == id }
