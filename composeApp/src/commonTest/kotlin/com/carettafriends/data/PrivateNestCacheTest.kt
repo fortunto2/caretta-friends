@@ -53,8 +53,10 @@ class PrivateNestCacheTest {
     @Test
     fun it_is_hidden_even_if_its_finder_had_no_uid_when_recording() = runBlocking {
         val theirs = private("theirs").copy(foundBy = "Someone", updates = entry(null, "Someone"))
-        val (_, repo) = synced(installedState(listOf(theirs)))
-        assertEquals(listOf("theirs"), repo.hidden())
+        val nameless = NestUpdate("found", UpdateKind.FOUND)   // as versions before 2026-08 wrote it
+        val old = private("old-version").copy(foundBy = "Someone", updates = listOf(nameless))
+        val (_, repo) = synced(installedState(listOf(theirs, old)))
+        assertEquals(listOf("theirs", "old-version"), repo.hidden())
     }
 
     @Test
@@ -74,6 +76,7 @@ class PrivateNestCacheTest {
             private("photographed-here").copy(photos = listOf(PhotoRef("ph", PhotoSource.CAMERA, localUri = taken.toString()))),
             private("observed").copy(updates = entry("test-user")),
             private("observed-before-any-uid").copy(updates = entry(null, "Our earlier name")),
+            private("observed-in-an-old-version").copy(foundBy = "Someone", updates = entry(null)),
             private("observed-under-a-lost-uid").copy(updates = entry("lost-uid")),
             private("signed-with-our-name").copy(foundBy = "Tester"),
         )
