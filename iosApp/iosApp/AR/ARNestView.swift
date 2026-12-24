@@ -50,7 +50,7 @@ final class ARNestModel: NSObject, ObservableObject, ARSessionDelegate, CLLocati
 
     override init() {
         super.init()
-        let pts = IosEntryKt.mapPoints()
+        let pts = IosEntryKt.arNests()
         nests = pts.map {
             ARNest(id: $0.id, code: $0.title, status: $0.status, date: $0.dateShort,
                    coord: CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng))

@@ -36,7 +36,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.carettafriends.data.MapPin
 import com.carettafriends.data.SaveOutcome
+import com.carettafriends.data.mapPins
 import com.carettafriends.domain.AppState
 import com.carettafriends.domain.GeoPoint
 import com.carettafriends.domain.MarkerType
@@ -117,15 +119,9 @@ fun MapScreen(
     }
 
     val markers = buildList {
-        state.nests.filter { showNest(filter, it) }
-            .filter { !timelapse || it.foundDate.toEpochDays() <= tlDay }
-            .forEach { add(MapMarker(it.id, it.point.lat, it.point.lng, isBeach = false, phase = com.carettafriends.data.nestMapPhase(it))) }
-        // Violations fade off the map after 14 days (they stay in the DB for complaints).
-        val recentCutoff = kotlinx.datetime.Clock.System.now().toEpochMilliseconds() - 14L * 24 * 3600 * 1000
-        state.markers
-            .filter { showMarker(filter, it) }
-            .filter { it.type != MarkerType.VIOLATION || it.createdEpochMillis >= recentCutoff }
-            .forEach { add(MapMarker(it.id, it.point.lat, it.point.lng, isBeach = false, isViolation = it.type == MarkerType.VIOLATION)) }
+        state.mapPins(filter, tlDay.takeIf { timelapse }).forEach {
+            add(MapMarker(it.id, it.point.lat, it.point.lng, isViolation = it.kind == MapPin.Kind.VIOLATION, phase = it.phase))
+        }
         // Baked-in: the official protected nesting beaches (loaded from the by-country data file) —
         // green dots, always shown (zoom out for the whole-country overview).
         state.protectedAreas.forEach {
@@ -268,7 +264,7 @@ fun MapScreen(
 
         // --- Timelapse control: play the season day-by-day (nests appear on their found date) ---
         if (timelapse) {
-            val shownCount = state.nests.count { it.foundDate.toEpochDays() <= tlDay }
+            val shownCount = state.mapPins(filter, tlDay).count { it.kind == MapPin.Kind.NEST }
             val d = LocalDate.fromEpochDays(tlDay)
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -353,19 +349,6 @@ private fun BeachTooltip(
         if (canOpen) Text("${s.openWord} ›", color = c.sea, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
         Text("✕", color = c.muted, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.clickable { onDismiss() })
     }
-}
-
-private fun showNest(filter: String, nest: Nest): Boolean = when (filter) {
-    "all", "nests" -> true
-    "hatching" -> nest.status == NestStatus.HATCHING
-    else -> false
-}
-
-private fun showMarker(filter: String, marker: SimpleMarker): Boolean = when (filter) {
-    "all" -> marker.type != MarkerType.VIOLATION // violations are filter-gated (hidden from casual view)
-    "trash" -> marker.type == MarkerType.TRASH
-    "violations" -> marker.type == MarkerType.VIOLATION
-    else -> false
 }
 
 @Composable

@@ -157,7 +157,6 @@ struct MapTab: View {
     @State private var beaches: [MapPoint] = []
     @State private var communities: [MapPoint] = []
     @State private var beachPolygons: [BeachPolygon] = []
-    @State private var violations: [MapPoint] = []
     @State private var filter = "all"
     @State private var recenter = 0
     @State private var timelapse = false
@@ -165,14 +164,17 @@ struct MapTab: View {
     @State private var tlPlaying = false
     @State private var tlTimer: Timer? = nil
 
-    /// Nest points to draw: timelapse day-filtered, else violation-filter-aware.
-    private var displayPoints: [MapPoint] {
-        if timelapse {
-            return IosEntryKt.mapPointsUpTo(day: Int32(tlDay)).map { p in
-                MapPoint(id: p.id, coordinate: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng), title: p.title, phase: p.status)
-            }
+    /// Nests, litter and violations under the current filter and timelapse day.
+    private func loadPoints() {
+        let day = timelapse ? Int32(tlDay) : IosEntryKt.ALL_DAYS
+        points = IosEntryKt.mapPoints(filter: filter, upToDay: day).map { p in
+            MapPoint(
+                id: p.id,
+                coordinate: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng),
+                title: p.title,
+                phase: p.status
+            )
         }
-        return filter == "violations" ? [] : points
     }
     @StateObject private var patrol = PatrolRecorder()
     @StateObject private var deviceLoc = DeviceLocation()
@@ -212,13 +214,7 @@ struct MapTab: View {
 
     private func reload() {
         strings = IosEntryKt.currentStrings()
-        points = IosEntryKt.mapPoints().map { p in
-            MapPoint(
-                id: p.id,
-                coordinate: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng),
-                title: p.title
-            )
-        }
+        loadPoints()
         let shapes = IosEntryKt.beachShapes()
         let polyIds = Set(shapes.filter { !$0.polygonCsv.isEmpty }.map { $0.id })
         // Beaches with an OSM outline → coloured polygons (green protected / amber unprotected).
@@ -259,10 +255,6 @@ struct MapTab: View {
                 title: p.title
             )
         }
-        // Recent violation reports — red dots (filter-gated at render time).
-        violations = IosEntryKt.violationPoints().map { p in
-            MapPoint(id: p.id, coordinate: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng), title: p.title, phase: p.status)
-        }
         air = IosEntryKt.airStatus()
         AirWidgetBridge.publish()   // keep the home-screen air widget fresh
     }
@@ -276,12 +268,15 @@ struct MapTab: View {
         NavigationStack(path: $path) {
             ZStack(alignment: .top) {
                 MapLibreView(
-                    points: displayPoints,
+                    points: points.filter { !$0.id.hasPrefix("vi:") },
                     beaches: beaches,
                     center: MapLibreView.gazipasa,
                     zoomLevel: 12,
                     showsCallout: false,
-                    onSelect: { id in path.append(Route.nest(id)) },
+                    onSelect: { id in
+                        // Litter has no page to open.
+                        if !id.hasPrefix("mk:") { path.append(Route.nest(id)) }
+                    },
                     onTapBeach: { tb in withAnimation(.easeInOut(duration: 0.2)) { tappedBeach = tb } },
                     communities: communities,
                     onSelectCommunity: { id in
@@ -289,12 +284,15 @@ struct MapTab: View {
                     },
                     track: patrol.coords,
                     beachPolygons: beachPolygons,
-                    violations: filter == "violations" ? violations : [],
+                    violations: points.filter { $0.id.hasPrefix("vi:") },
                     recenterTick: recenter,
                     focus: focusCoord,
                     focusTick: focusApplyTick
                 )
                 .ignoresSafeArea()
+                .onChange(of: filter) { _ in loadPoints() }
+                .onChange(of: timelapse) { _ in loadPoints() }
+                .onChange(of: tlDay) { _ in loadPoints() }
                 .overlay(alignment: .bottom) {
                     if timelapse { timelapseControl().padding(.bottom, 100) }
                 }
@@ -619,7 +617,7 @@ struct MapTab: View {
     private func timelapseControl() -> some View {
         let first = Double(IosEntryKt.firstNestDay())
         let today = Double(IosEntryKt.todayEpochDay())
-        let count = IosEntryKt.mapPointsUpTo(day: Int32(tlDay)).count
+        let count = points.filter { !$0.id.hasPrefix("vi:") && !$0.id.hasPrefix("mk:") }.count
         VStack(spacing: 4) {
             HStack(spacing: 10) {
                 Button { toggleTlPlay() } label: {

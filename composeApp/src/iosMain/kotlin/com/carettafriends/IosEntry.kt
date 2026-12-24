@@ -7,7 +7,10 @@ import androidx.compose.ui.window.ComposeUIViewController
 import com.carettafriends.content.AppStrings
 import com.carettafriends.content.appStrings
 import com.carettafriends.data.CarettaRepository
+import com.carettafriends.data.MapPin
 import com.carettafriends.data.SaveOutcome
+import com.carettafriends.data.mapPins
+import com.carettafriends.data.nestMapPhase
 import com.carettafriends.domain.GeoPoint
 import com.carettafriends.domain.PendingPhoto
 import com.carettafriends.domain.isUsableFix
@@ -59,12 +62,23 @@ data class IosMapPoint(
 private fun shortDate(d: kotlinx.datetime.LocalDate): String =
     "${d.dayOfMonth}.${d.monthNumber.toString().padStart(2, '0')}"
 
-/** Nest points for the native SwiftUI MapLibre map (read from the shared repo). */
-fun mapPoints(): List<IosMapPoint> {
-    val s = SharedRepo.repo.state.value
-    return s.nests.map {
-        IosMapPoint(it.id, it.point.lat, it.point.lng, it.code, com.carettafriends.data.nestMapPhase(it), if (it.foundDateKnown) shortDate(it.foundDate) else "")
+/** What the native map shows under a filter chip, the same as the Compose one: see [mapPins].
+ *  [upToDay] is the timelapse day (epoch days), or [ALL_DAYS]. */
+fun mapPoints(filter: String, upToDay: Int): List<IosMapPoint> =
+    SharedRepo.repo.state.value.mapPins(filter, upToDay.takeIf { it != ALL_DAYS }).map {
+        val prefix = when (it.kind) {
+            MapPin.Kind.NEST -> ""
+            MapPin.Kind.MARKER -> "mk:"
+            MapPin.Kind.VIOLATION -> "vi:"
+        }
+        IosMapPoint(prefix + it.id, it.point.lat, it.point.lng, it.title, it.phase)
     }
+
+const val ALL_DAYS = -1
+
+/** The nests the camera view can point at. */
+fun arNests(): List<IosMapPoint> = SharedRepo.repo.state.value.nests.map {
+    IosMapPoint(it.id, it.point.lat, it.point.lng, it.code, nestMapPhase(it), if (it.foundDateKnown) shortDate(it.foundDate) else "")
 }
 
 /** Timelapse bounds: the earliest nest found-day and today (epoch days). */
@@ -75,13 +89,6 @@ fun firstNestDay(): Int {
 }
 
 fun todayEpochDay(): Int = com.carettafriends.data.today().toEpochDays()
-
-/** Nest points found on or before [day] (epoch days) — drives the map timelapse. */
-fun mapPointsUpTo(day: Int): List<IosMapPoint> {
-    val s = SharedRepo.repo.state.value
-    return s.nests.filter { it.foundDate.toEpochDays() <= day }
-        .map { IosMapPoint(it.id, it.point.lat, it.point.lng, it.code, com.carettafriends.data.nestMapPhase(it)) }
-}
 
 /** Beach points (name-labelled) for the native map. [status] encodes the dot colour:
  *  "beach-green" = protected, "beach-amber" = unprotected. Tappable → opens the beach card. */
@@ -103,16 +110,6 @@ fun protectedAreaPoints(): List<IosMapPoint> {
 fun communityPoints(): List<IosMapPoint> {
     val s = SharedRepo.repo.state.value
     return s.allCommunities.map { IosMapPoint("cm:${it.id}", it.center.lat, it.center.lng, it.name, "community") }
-}
-
-/** Recent rule-violation reports (red dots) — only the last 14 days surface on the map (they stay in
- *  the DB for CİMER complaints). Shown only under the map's Violations filter. */
-fun violationPoints(): List<IosMapPoint> {
-    val s = SharedRepo.repo.state.value
-    val cutoff = kotlinx.datetime.Clock.System.now().toEpochMilliseconds() - 14L * 24 * 3600 * 1000
-    return s.markers
-        .filter { it.type == com.carettafriends.domain.MarkerType.VIOLATION && it.createdEpochMillis >= cutoff }
-        .map { IosMapPoint("vi:${it.id}", it.point.lat, it.point.lng, it.violationKind?.name ?: "", "violation") }
 }
 
 /** A beach's OSM sand outline for the native map. [polygonCsv] = "lat,lng;lat,lng;…" (empty = no outline). */

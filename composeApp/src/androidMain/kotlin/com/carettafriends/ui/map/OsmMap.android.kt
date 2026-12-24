@@ -28,6 +28,7 @@ import org.maplibre.android.location.LocationComponentActivationOptions
 import org.maplibre.android.location.LocationComponentOptions
 import org.maplibre.android.location.modes.CameraMode
 import org.maplibre.android.location.modes.RenderMode
+import com.carettafriends.data.MapPin
 import com.google.gson.JsonPrimitive
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -67,7 +68,7 @@ private fun phaseColor(phase: String): String = when (phase) {
     "soon" -> AMBER
     "emerging" -> EMERGING
     "excavated" -> EXCAVATED_COL
-    "removed" -> REMOVED_COL
+    "removed", MapPin.NO_NEST -> REMOVED_COL
     else -> NEST
 }
 private const val BEACH_SRC = "cf-beaches-src"

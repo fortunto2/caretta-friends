@@ -1,6 +1,7 @@
 import SwiftUI
 import MapLibre        // module name = product name; classes are MLN-prefixed
 import CoreLocation
+import ComposeApp
 
 // MARK: - Model passed in from SwiftUI
 
@@ -147,7 +148,7 @@ struct MapLibreView: UIViewRepresentable {
         var parent: MapLibreView
         var recenterTick = 0
         var focusTick = 0
-        private var currentIDs: Set<String> = []
+        private var shownNests: [MapPoint] = []
         private var polyline: MLNPolyline?
         private var trackCount = -1
         private var beachSource: MLNShapeSource?
@@ -341,13 +342,12 @@ struct MapLibreView: UIViewRepresentable {
 
         func mapView(_ mapView: MLNMapView, lineWidthForPolylineAnnotation annotation: MLNPolyline) -> CGFloat { 4 }
 
-        /// Rebuild nest PIN annotations when the id set changes; keeps the polyline. Beaches are NOT
-        /// annotations — they're style layers (see applyBeachDots / applyBeachPolygons).
+        /// Rebuild nest PIN annotations when any of them changed, moved ones included; keeps the
+        /// polyline. Beaches are NOT annotations — they're style layers (see applyBeachDots /
+        /// applyBeachPolygons).
         func sync(nests: [MapPoint], on mapView: MLNMapView) {
-            // Signature includes phase so a status change (colour change) rebuilds, not just adds/removes.
-            let sig = Set(nests.map { "\($0.id)|\($0.phase)" })
-            guard sig != currentIDs else { return }
-            currentIDs = sig
+            guard nests != shownNests else { return }
+            shownNests = nests
             let toRemove = (mapView.annotations ?? []).filter { $0 is IdentifiedAnnotation }
             mapView.removeAnnotations(toRemove)
             let anns: [IdentifiedAnnotation] = nests.map { p in
@@ -374,7 +374,7 @@ struct MapLibreView: UIViewRepresentable {
             case "soon": color = UIColor(red: 0.88, green: 0.66, blue: 0.18, alpha: 1)      // amber
             case "emerging": color = UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1)   // vivid green — act on it
             case "excavated": color = UIColor(red: 0.06, green: 0.48, blue: 0.51, alpha: 1)  // sea
-            case "removed": color = UIColor(red: 0.60, green: 0.65, blue: 0.64, alpha: 1)    // grey
+            case "removed", MapPin.companion.NO_NEST: color = UIColor(red: 0.60, green: 0.65, blue: 0.64, alpha: 1)    // grey
             default: color = UIColor(red: 0.88, green: 0.33, blue: 0.24, alpha: 1)           // coral (incubating)
             }
             let d: CGFloat = 20, ring: CGFloat = 2.5
