@@ -14,6 +14,7 @@
  * Object keys are `<uid>/<nest-id>/<photo-id>.jpg`.
  */
 import { withErrorReporting } from "superduper-site-kit/errors";
+import { cleanHeic, cleanJpeg, cleanPng } from './metadata.ts';
 
 interface Env {
 	PHOTOS: R2Bucket;
@@ -38,18 +39,30 @@ const JWKS_TTL_MS = 60 * 60 * 1000;
 const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
 
 /** What a nest photo may be. The magic bytes are checked, not the caller's Content-Type. */
-const IMAGE_SIGNATURES: { name: string; type: string; test: (b: Uint8Array) => boolean }[] = [
-	{ name: 'jpeg', type: 'image/jpeg', test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+const IMAGE_SIGNATURES: {
+	name: string;
+	type: string;
+	test: (b: Uint8Array) => boolean;
+	clean: (b: Uint8Array) => Uint8Array | null;
+}[] = [
+	{
+		name: 'jpeg',
+		type: 'image/jpeg',
+		test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+		clean: cleanJpeg,
+	},
 	{
 		name: 'png',
 		type: 'image/png',
 		test: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+		clean: cleanPng,
 	},
 	{
 		// HEIC/HEIF: "....ftyp" then a brand.
 		name: 'heic',
 		type: 'image/heic',
 		test: (b) => b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70,
+		clean: cleanHeic,
 	},
 ];
 
@@ -197,11 +210,19 @@ const handler = {
 			if (body.byteLength > MAX_PHOTO_BYTES) return new Response('Payload too large', { status: 413 });
 
 			// Trust the bytes, not the header: a Content-Type is whatever the caller typed.
-			const head = new Uint8Array(body.slice(0, 12));
-			const format = IMAGE_SIGNATURES.find((s) => s.test(head));
+			const bytes = new Uint8Array(body);
+			const format = IMAGE_SIGNATURES.find((s) => s.test(bytes));
 			if (!format) return new Response('Unsupported media type', { status: 415 });
 
-			await env.PHOTOS.put(key, body, { httpMetadata: { contentType: format.type } });
+			// No location goes into the bucket. Refused is a file whose metadata we can't find our way
+			// through: a damaged photo, or a video behind a photo's name. The nest itself still syncs, but
+			// its photo stays on the phone that took it. The versions in the stores at the end of 2026
+			// (Android 1.0.7, iOS 1.0.3) offer it again at every launch and say nothing; later ones make
+			// a clean copy themselves.
+			const clean = format.clean(bytes);
+			if (!clean) return new Response('Cannot remove the metadata from this file', { status: 415 });
+
+			await env.PHOTOS.put(key, clean, { httpMetadata: { contentType: format.type } });
 			return new Response(JSON.stringify({ key }), {
 				status: 201,
 				headers: { 'Content-Type': 'application/json' },

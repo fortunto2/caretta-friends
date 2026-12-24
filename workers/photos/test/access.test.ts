@@ -1,4 +1,4 @@
-// Who may download a nest photo. No network, no R2: the database and the bucket are stubs.
+// Who may download a nest photo, and what of an upload is stored. No network, no R2: the database and the bucket are stubs.
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { before, beforeEach, test } from 'node:test';
@@ -19,7 +19,10 @@ const env = {
 	SUPABASE_ISSUER: 'https://db.test/auth/v1',
 	SUPABASE_JWKS_URL: 'https://db.test/jwks',
 	SUPABASE_ANON_KEY: 'publishable',
-	PHOTOS: { get: async () => ({ body: 'image', httpEtag: 'e', writeHttpMetadata() {} }) },
+	PHOTOS: {
+		get: async () => ({ body: 'image', httpEtag: 'e', writeHttpMetadata() {} }),
+		put: async (_: string, body: Uint8Array) => void stored.push(Buffer.from(body).toString('latin1')),
+	},
 };
 
 let worker: { fetch(r: Request, e: unknown): Promise<Response> };
@@ -28,6 +31,7 @@ let jwk: object;
 let visible: boolean;
 let down: boolean;
 let stalled: '' | 'answer' | 'body';
+let stored: string[];
 let asked: { url: URL; headers: Headers }[];
 
 const b64 = (v: string | ArrayBuffer) => Buffer.from(v as string).toString('base64url');
@@ -38,9 +42,9 @@ async function token(sub: string) {
 	const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(body));
 	return `${body}.${b64(sig)}`;
 }
-async function ask(sub: string, key: string, method = 'GET', e: object = env) {
+async function ask(sub: string, key: string, method = 'GET', e: object = env, body?: Buffer) {
 	const headers = { Authorization: `Bearer ${await token(sub)}` };
-	return (await worker.fetch(new Request(`https://photos.test/o/${key}`, { method, headers }), e)).status;
+	return (await worker.fetch(new Request(`https://photos.test/o/${key}`, { method, headers, body }), e)).status;
 }
 
 before(async () => {
@@ -66,6 +70,7 @@ beforeEach(() => {
 	down = false;
 	stalled = '';
 	asked = [];
+	stored = [];
 });
 
 test('a nest the caller cannot read hides its photos', async () => {
@@ -122,4 +127,14 @@ test('a stalled database is given up on', { timeout: 5_000 }, async (t) => {
 	t.after(() => clearInterval(alive));
 	for (stalled of ['answer', 'body'] as const) assert.equal(await ask(OTHER, PHOTO), 503);
 	assert.deepEqual(limits, [5_000, 5_000]);
+});
+
+test('an upload is stored without its metadata, or not at all', async () => {
+	const upload = (body: string) => ask(FINDER, PHOTO, 'PUT', env, Buffer.from(body, 'latin1'));
+	const scan = '\xff\xda\x00\x02pixels\xff\xd9';
+	assert.equal(await upload(`\xff\xd8\xff\xe1\x00\x07place${scan}place`), 201);
+	assert.deepEqual(stored, [`\xff\xd8${scan}`]);
+	assert.equal(await upload('\xff\xd8\xff\xe1\xff\xffplace'), 415);
+	assert.equal(await upload('\x00\x00\x00\x10ftypheicplace...'), 415);
+	assert.equal(stored.length, 1);
 });
