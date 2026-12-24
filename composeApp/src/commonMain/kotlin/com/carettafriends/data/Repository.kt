@@ -41,6 +41,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -236,6 +239,9 @@ class CarettaRepository internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val beachDiscovery = BeachDiscovery()
     private val weather = WeatherService()
+    /** Change it only with `update` (or [commit]): sync, weather and uploads run beside the
+     *  volunteer, and a copy made from an earlier read would erase what they just recorded. The
+     *  function passed in may run again, so ids and network results are made before it. */
     private val _state = MutableStateFlow(loadOrSeed(json, store))
     val state: StateFlow<AppState> = _state.asStateFlow()
 
@@ -254,9 +260,15 @@ class CarettaRepository internal constructor(
         // A failed write is retried until it lands: the phone may get its free space back.
         scope.launch { _state.collect { while (!saveLatest()) delay(SAVE_RETRY_MS) } }
         // Load the official protected-beach catalogue (by-country data file) → state.
-        scope.launch { _state.value = _state.value.copy(protectedAreas = loadProtectedAreas()) }
+        scope.launch {
+            val areas = loadProtectedAreas()
+            _state.update { it.copy(protectedAreas = areas) }
+        }
         // Load baked STUB communities (local groups near other beaches, no admin yet) → state.
-        scope.launch { _state.value = _state.value.copy(communities = loadStubCommunities()) }
+        scope.launch {
+            val stubs = loadStubCommunities()
+            _state.update { it.copy(communities = stubs) }
+        }
         // Pull current air quality for the beach area (Sensor.Community) — supplementary dust layer.
         scope.launch { refreshAir() }
         // Best-effort cloud sync (no-op when offline).
@@ -325,12 +337,13 @@ class CarettaRepository internal constructor(
     private suspend fun syncOnStart() {
         // Anonymous sign-in on first run → stable owner_id + RLS-scoped, attributable writes.
         auth.ensureSession()
-        _state.value = _state.value.copy(accountEmail = auth.currentEmail())
+        val signedInAs = auth.currentEmail()
+        _state.update { it.copy(accountEmail = signedInAs) }
         rememberMe()
         val cid = _state.value.community.id
         val owner = auth.currentUserId()
         // Purge any stale/ghost beaches left in the local cache before we push them back to the cloud.
-        _state.value = _state.value.copy(beaches = normalizeBeaches(_state.value.beaches, cid))
+        _state.update { it.copy(beaches = normalizeBeaches(it.beaches, cid)) }
         // Auto-discover nearby beaches from OpenStreetMap so they appear automatically for any coastal
         // city — no hand-entered lists. CACHED: only refetch if we have none yet or the cache is stale
         // (>30 days), so normal starts are instant + offline (Overpass is slow and has no SLA).
@@ -341,16 +354,19 @@ class CarettaRepository internal constructor(
             val center = _state.value.beaches.firstOrNull()?.center ?: GeoPoint(36.27, 32.30)
             val discovered = runCatching { beachDiscovery.nearby(center.lat, center.lng, 15_000, cid, _state.value.protectedAreas) }.getOrDefault(emptyList())
             if (discovered.isNotEmpty()) {
-                _state.value = _state.value.copy(
-                    beaches = normalizeBeaches(mergeById(_state.value.beaches, discovered) { it.id }, cid),
-                    beachesSyncedAt = nowMillis(),
-                )
+                val syncedAt = nowMillis()
+                _state.update { s ->
+                    s.copy(
+                        beaches = normalizeBeaches(mergeById(s.beaches, discovered) { it.id }, cid),
+                        beachesSyncedAt = syncedAt,
+                    )
+                }
             }
             // The shoreline comes down with them: it's what tells a nest on unmapped sand apart from
             // a photo taken at home, and only OSM's coastline covers the whole coast.
             val coast = runCatching { beachDiscovery.coastlineNear(center.lat, center.lng, 25_000) }
                 .getOrDefault(emptyList())
-            if (coast.isNotEmpty()) _state.value = _state.value.copy(shoreline = coast)
+            if (coast.isNotEmpty()) _state.update { it.copy(shoreline = coast) }
         }
         // Push local changes first (nothing made offline is lost), then pull & merge the truth.
         val local = _state.value
@@ -378,15 +394,16 @@ class CarettaRepository internal constructor(
             val goneNests = runCatching { cloud.pullDeletedIds("nests") }.getOrDefault(emptySet())
             val goneMarkers = runCatching { cloud.pullDeletedIds("markers") }.getOrDefault(emptySet())
             val gonePatrols = runCatching { cloud.pullDeletedIds("patrols") }.getOrDefault(emptySet())
-            val s = _state.value
-            _state.value = s.copy(
-                // Normalize again: the cloud may still hold ghosts we can't delete via RLS, so keep them
-                // off the map here (remote-wins merge would otherwise reintroduce them).
-                beaches = normalizeBeaches(mergeById(s.beaches, remoteBeaches) { it.id }, cid),
-                nests = repairTimestamps(mergeNests(s.nests, remoteNests)).filterNot { it.id in goneNests },
-                markers = mergeById(s.markers, remoteMarkers) { it.id }.filterNot { it.id in goneMarkers },
-                patrols = s.patrols.filterNot { it.id in gonePatrols },
-            )
+            _state.update { s ->
+                s.copy(
+                    // Normalize again: the cloud may still hold ghosts we can't delete via RLS, so keep them
+                    // off the map here (remote-wins merge would otherwise reintroduce them).
+                    beaches = normalizeBeaches(mergeById(s.beaches, remoteBeaches) { it.id }, cid),
+                    nests = repairTimestamps(mergeNests(s.nests, remoteNests)).filterNot { it.id in goneNests },
+                    markers = mergeById(s.markers, remoteMarkers) { it.id }.filterNot { it.id in goneMarkers },
+                    patrols = s.patrols.filterNot { it.id in gonePatrols },
+                )
+            }
         }
         // Any photo of ours still only on this phone goes up now (capture works offline; the upload
         // waits for signal). Runs after the merge so nests pulled in this cycle are included.
@@ -449,15 +466,16 @@ class CarettaRepository internal constructor(
         val coast = runCatching { beachDiscovery.coastlineNear(point.lat, point.lng, 5_000) }
             .getOrDefault(emptyList())
         // The state collector persists; no explicit save needed here.
-        _state.value = _state.value.copy(
-            beaches = if (found.isEmpty()) {
-                _state.value.beaches
-            } else {
-                normalizeBeaches(mergeById(_state.value.beaches, found) { it.id }, cid)
-            },
-            shoreline = if (coast.isEmpty()) _state.value.shoreline else _state.value.shoreline + coast,
-        )
-        val s = _state.value
+        val s = _state.updateAndGet { s ->
+            s.copy(
+                beaches = if (found.isEmpty()) {
+                    s.beaches
+                } else {
+                    normalizeBeaches(mergeById(s.beaches, found) { it.id }, cid)
+                },
+                shoreline = if (coast.isEmpty()) s.shoreline else s.shoreline + coast,
+            )
+        }
         return (metersFromNestingGround(point, s.beaches, s.shoreline) ?: 0.0) <= 0.0
     }
 
@@ -495,11 +513,9 @@ class CarettaRepository internal constructor(
      *  under the previous uid. This is what "my nests" is filtered by. */
     private fun rememberMe() {
         val uid = auth.currentUserId() ?: return
-        val p = _state.value.profile
-        if (p.userId == uid && uid in p.knownUserIds) return
-        _state.value = _state.value.copy(
-            profile = p.copy(userId = uid, knownUserIds = p.knownUserIds + uid),
-        )
+        _state.update { s ->
+            s.copy(profile = s.profile.copy(userId = uid, knownUserIds = s.profile.knownUserIds + uid))
+        }
     }
 
     /** The uid every record this device writes is attributed to. */
@@ -546,59 +562,55 @@ class CarettaRepository internal constructor(
     /** Set by the native camera (iOS); consumed by the add-nest form to prefill photo + location.
      *  Goes through the state so a form already on screen reacts to it. */
     fun setPendingPhoto(photo: PendingPhoto?) {
-        _state.value = _state.value.copy(
-            pendingPhoto = photo?.let { PendingPhotoRef(it.path, it.lat, it.lng, it.hash) },
-        )
+        val ref = photo?.let { PendingPhotoRef(it.path, it.lat, it.lng, it.hash) }
+        _state.update { it.copy(pendingPhoto = ref) }
     }
 
     /** Read-and-clear the photo waiting to be attached. */
     fun takePendingPhoto(): PendingPhoto? {
-        val p = _state.value.pendingPhoto ?: return null
-        _state.value = _state.value.copy(pendingPhoto = null)
+        val p = _state.getAndUpdate { if (it.pendingPhoto == null) it else it.copy(pendingPhoto = null) }
+            .pendingPhoto ?: return null
         return PendingPhoto(p.path, p.lat, p.lng, p.hash)
     }
 
     /** Request the map centre on [p] (e.g. from a nest's geo card). Reactive on Android (StateFlow),
      *  read as a snapshot on iOS. Transient in [AppState] — never persisted. */
-    fun focusMap(p: GeoPoint) { _state.value = _state.value.copy(mapFocus = p) }
+    fun focusMap(p: GeoPoint) { _state.update { it.copy(mapFocus = p) } }
 
     /** Read-and-clear the pending map focus (mirrors [takePendingPhoto]). Returns null if none pending. */
     fun takeMapFocus(): GeoPoint? =
-        _state.value.mapFocus.also { if (it != null) _state.value = _state.value.copy(mapFocus = null) }
+        _state.getAndUpdate { if (it.mapFocus == null) it else it.copy(mapFocus = null) }.mapFocus
 
     /** Ask the on-screen nest detail to open its "add update" dialog (context-aware bottom "+", B3). */
-    fun requestAddUpdate(nestId: String) { _state.value = _state.value.copy(addUpdateFor = nestId) }
+    fun requestAddUpdate(nestId: String) { _state.update { it.copy(addUpdateFor = nestId) } }
     /** Clear the pending add-update request once the dialog has been opened. */
-    fun clearAddUpdate() { if (_state.value.addUpdateFor != null) _state.value = _state.value.copy(addUpdateFor = null) }
+    fun clearAddUpdate() { _state.update { if (it.addUpdateFor == null) it else it.copy(addUpdateFor = null) } }
 
     /** Set the volunteer's display name (offline, no login needed — used as the nest/patrol author). */
     fun setDisplayName(name: String) {
         val clean = name.trim().take(40)
         if (clean.isNotBlank()) {
-            _state.value = _state.value.copy(
-                profile = _state.value.profile.copy(displayName = clean, nameSet = true),
-            )
+            _state.update { it.copy(profile = it.profile.copy(displayName = clean, nameSet = true)) }
         }
     }
 
     fun setLanguage(lang: String) {
         // An explicit pick sticks — from here on the phone's language is ignored.
-        _state.value = _state.value.copy(
-            profile = _state.value.profile.copy(language = lang, languageExplicit = true)
-        )
+        _state.update { it.copy(profile = it.profile.copy(language = lang, languageExplicit = true)) }
     }
 
     /** Toggle watching a nest (persists → survives restarts). Returns the new watching state. */
     fun toggleWatch(nestId: String): Boolean {
-        val cur = _state.value.profile.watchedNestIds
-        val next = if (nestId in cur) cur - nestId else cur + nestId
-        _state.value = _state.value.copy(profile = _state.value.profile.copy(watchedNestIds = next))
-        return nestId in next
+        val after = _state.updateAndGet { s ->
+            val cur = s.profile.watchedNestIds
+            s.copy(profile = s.profile.copy(watchedNestIds = if (nestId in cur) cur - nestId else cur + nestId))
+        }
+        return nestId in after.profile.watchedNestIds
     }
 
     /** Mark the first-run onboarding as seen (persists → shown only once). */
     fun setOnboarded() {
-        _state.value = _state.value.copy(profile = _state.value.profile.copy(onboarded = true))
+        _state.update { it.copy(profile = it.profile.copy(onboarded = true)) }
     }
 
     /** Save the anonymous volunteer's account under an email (same owner_id → their nests & impact are
@@ -607,7 +619,7 @@ class CarettaRepository internal constructor(
         scope.launch {
             val r = auth.linkEmail(email.trim(), password)
             if (r.ok) {
-                _state.value = _state.value.copy(accountEmail = email.trim())
+                _state.update { it.copy(accountEmail = email.trim()) }
                 rememberMe()   // same uid — but make sure it's on record as mine
             }
             onResult(if (r.ok) null else (r.error ?: "Couldn't save your account"))
@@ -619,7 +631,7 @@ class CarettaRepository internal constructor(
         scope.launch {
             val r = auth.signInEmail(email.trim(), password)
             if (r.ok) {
-                _state.value = _state.value.copy(accountEmail = email.trim())
+                _state.update { it.copy(accountEmail = email.trim()) }
                 rememberMe()                    // their account uid joins the ones that are mine
                 runCatching { syncOnStart() }   // re-pull their data under the new uid
             }
@@ -659,12 +671,12 @@ class CarettaRepository internal constructor(
 
     /** Set (or clear with null) the volunteer's optional home beach. */
     fun setHomeBeach(beachId: String?) {
-        _state.value = _state.value.copy(profile = _state.value.profile.copy(homeBeachId = beachId))
+        _state.update { it.copy(profile = it.profile.copy(homeBeachId = beachId)) }
     }
 
     /** Last known device location, for "beaches near me" distances (set by the native map/GPS). */
     fun setDeviceLocation(lat: Double, lng: Double) {
-        _state.value = _state.value.copy(deviceLocation = GeoPoint(lat, lng))
+        _state.update { it.copy(deviceLocation = GeoPoint(lat, lng)) }
         scope.launch { refreshAir() }   // refresh air for where the volunteer actually is
     }
 
@@ -677,16 +689,13 @@ class CarettaRepository internal constructor(
         val comfort = airQuality?.comfort(p.lat, p.lng)
         val sample = airQuality?.near(p.lat, p.lng)
         val pm25 = comfort?.pm25 ?: sample?.pm25
-        _state.value = if (pm25 == null) {
-            _state.value.copy(air = null)
-        } else {
-            _state.value.copy(
-                air = classifyAir(
-                    pm25, sample?.pm10 ?: pm25, sample?.sensors ?: 0, nowMillis(),
-                    comfort?.comfort, comfort?.signals ?: emptyList(),
-                ),
+        val air = pm25?.let {
+            classifyAir(
+                it, sample?.pm10 ?: it, sample?.sensors ?: 0, nowMillis(),
+                comfort?.comfort, comfort?.signals ?: emptyList(),
             )
         }
+        _state.update { it.copy(air = air) }
     }
 
     /** Record a new find. Returns its id once it is safely on disk, or null if the phone couldn't
@@ -944,25 +953,14 @@ class CarettaRepository internal constructor(
     }
 
     fun setStatus(nestId: String, status: NestStatus, comment: String = "") {
-        update(nestId) { n ->
-            n.copy(
-                status = status,
-                updates = n.updates + newUpdate(UpdateKind.STATUS_CHANGE, comment, newStatus = status),
-            )
-        }
+        val entry = newUpdate(UpdateKind.STATUS_CHANGE, comment, newStatus = status)
+        update(nestId) { n -> n.copy(status = status, updates = n.updates + entry) }
     }
 
     fun setExcavation(nestId: String, exc: Excavation) {
-        val before = _state.value.nest(nestId)
+        val entry = newUpdate(UpdateKind.EXCAVATED, "Excavated · ${exc.hatchSuccessPct ?: 0}% hatch success")
         update(nestId) { n ->
-            n.copy(
-                status = NestStatus.EXCAVATED,
-                excavation = exc,
-                updates = n.updates + newUpdate(
-                    UpdateKind.EXCAVATED,
-                    "Excavated · ${exc.hatchSuccessPct ?: 0}% hatch success",
-                ),
-            )
+            n.copy(status = NestStatus.EXCAVATED, excavation = exc, updates = n.updates + entry)
         }
         // No running total to maintain: every screen that shows "hatchlings reached the sea" sums
         // it from the nests themselves. A counter incremented here drifted from that sum on the
@@ -971,24 +969,27 @@ class CarettaRepository internal constructor(
 
     /** Save a recorded patrol (GPS track). Stays ON-DEVICE ONLY until [publishPatrol] — no live sharing. */
     fun addPatrol(beachId: String, meters: Int, track: List<GeoPoint>, durationSec: Int): String {
-        val s = _state.value
         val id = nextId("p")
-        val p = Patrol(id, beachId, meters, "Today", s.profile.displayName, track = track, durationSec = durationSec)
-        _state.value = s.copy(
-            patrols = s.patrols + p,
-            profile = s.profile.copy(
-                patrols = s.profile.patrols + 1,
-                kmWalked = s.profile.kmWalked + meters / 1000.0,
-            ),
-        )
+        val by = _state.value.profile.displayName
+        val p = Patrol(id, beachId, meters, "Today", by, track = track, durationSec = durationSec)
+        _state.update { s ->
+            s.copy(
+                patrols = s.patrols + p,
+                profile = s.profile.copy(
+                    patrols = s.profile.patrols + 1,
+                    kmWalked = s.profile.kmWalked + meters / 1000.0,
+                ),
+            )
+        }
         return id
     }
 
     /** Publish a recorded patrol → only now may it sync to the cloud (safety: routes aren't shared live). */
     fun publishPatrol(id: String) {
-        val s = _state.value
-        val p = s.patrols.firstOrNull { it.id == id }?.copy(published = true) ?: return
-        _state.value = s.copy(patrols = s.patrols.map { if (it.id == id) p else it })
+        val after = _state.updateAndGet { s ->
+            s.copy(patrols = s.patrols.map { if (it.id == id) it.copy(published = true) else it })
+        }
+        val p = after.patrols.firstOrNull { it.id == id } ?: return
         val owner = auth.currentUserId()
         scope.launch { auth.ensureSession(); runCatching { cloud.pushPatrol(p, owner) } }
     }
@@ -1001,8 +1002,7 @@ class CarettaRepository internal constructor(
         copy(nests = nests.map { if (it.id == nestId) transform(it).copy(updatedAtMillis = nowMillis()) else it })
 
     private fun update(nestId: String, transform: (Nest) -> Nest) {
-        _state.value = _state.value.withNest(nestId, transform)
-        _state.value.nest(nestId)?.let { syncNest(it) }
+        _state.updateAndGet { it.withNest(nestId, transform) }.nest(nestId)?.let { syncNest(it) }
     }
 }
 
