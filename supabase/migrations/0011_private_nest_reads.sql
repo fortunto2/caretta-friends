@@ -36,7 +36,7 @@
 -- and 0004, and `set statistics -1` lets ANALYZE measure a column again.
 -- Idempotent. Test: supabase/tests/run.sh
 --
--- All or nothing, and it never queues behind a long read: a waiting exclusive lock would hold up every
+-- All or nothing, and it waits at most 3 seconds for each lock: a waiting exclusive lock holds up every
 -- query the apps send after it. If it stops with "canceling statement due to lock timeout", run it again.
 
 begin;
@@ -69,6 +69,9 @@ drop index if exists markers_geog_gix;
 -- note) it looks up statistics even when RLS hides the row, so the estimated row count of "lat < X"
 -- (EXPLAIN, or Prefer: count=planned over REST) moves when X passes a hidden nest. payload has the same
 -- position, but its operators are not leakproof and Postgres then ignores the statistics.
+--
+-- Left open: beach_id and owner_id keep their statistics (a view and the policies hold on to them), so
+-- estimates can still tell roughly how many hidden records a beach or a volunteer has, not where they are.
 --
 -- "Changing" a column to its own type rewrites nothing and drops its old statistics; target 0 makes
 -- ANALYZE collect no new ones. The app never filters on these columns, so no query gets slower.
