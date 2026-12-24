@@ -1,11 +1,13 @@
 package com.carettafriends.domain
 
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -145,6 +147,12 @@ fun beachAt(
     beaches.map { it to metersOffBeach(point, it) }
         .minByOrNull { it.second }
         ?.takeIf { it.second <= tolerance }
+
+/** "1.23457, -2.34568": five decimals, about a metre. */
+fun coordinateLabel(p: GeoPoint): String = listOf(p.lat, p.lng).joinToString(", ") { v ->
+    val scaled = (abs(v) * 100_000).roundToLong()
+    (if (v < 0 && scaled > 0) "-" else "") + "${scaled / 100_000}." + "${scaled % 100_000}".padStart(5, '0')
+}
 
 /** Short human distance label ("140 m" / "1.2 km"). */
 fun distanceLabel(meters: Double): String =

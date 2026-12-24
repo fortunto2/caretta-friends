@@ -19,6 +19,8 @@ data class MapPin(
     /** The colour of the dot: see [nestMapPhase], or [NO_NEST]. */
     val phase: String,
     val title: String = "",
+    /** Somewhere on this beach: see [Nest.spotKnown]. */
+    val approximate: Boolean = false,
 ) {
     enum class Kind { NEST, MARKER, VIOLATION }
 
@@ -34,7 +36,7 @@ data class MapPin(
  */
 fun AppState.mapPins(filter: String, upToDay: Int? = null, now: Long = Clock.System.now().toEpochMilliseconds()): List<MapPin> =
     nests.filter { it.shownUnder(filter) && (upToDay == null || it.foundDate.toEpochDays() <= upToDay) }
-        .map { MapPin(it.id, it.point, MapPin.Kind.NEST, nestMapPhase(it), it.code) } +
+        .map { MapPin(it.id, it.point, MapPin.Kind.NEST, nestMapPhase(it), it.code, approximate = !it.spotKnown) } +
         markers.filter { it.shownUnder(filter) }
             .filter { it.type != MarkerType.VIOLATION || it.createdEpochMillis >= now - VIOLATION_ON_MAP_MS }
             .map {

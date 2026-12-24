@@ -273,8 +273,8 @@ private fun renderCircles(cm: CircleManager, points: List<MapMarker>) {
             CircleOptions()
                 .withLatLng(LatLng(m.lat, m.lng))
                 .withCircleRadius(if (m.isBeach) 6.5f else 8f)
-                .withCircleColor(color)
-                .withCircleStrokeColor("#FFFFFF")
+                .withCircleColor(if (m.approximate) "#FFFFFF" else color)
+                .withCircleStrokeColor(if (m.approximate) color else "#FFFFFF")
                 .withCircleStrokeWidth(2.5f)
                 .withData(JsonPrimitive(if (m.isBeach) "b:${m.id}" else "n:${m.id}")),
         )

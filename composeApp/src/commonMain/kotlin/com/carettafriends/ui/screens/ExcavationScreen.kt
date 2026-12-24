@@ -33,12 +33,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.carettafriends.content.AppStrings
 import com.carettafriends.content.appStrings
+import com.carettafriends.content.excavationReport
 import com.carettafriends.data.CarettaRepository
 import com.carettafriends.data.platformSharePdf
 import com.carettafriends.data.today
-import com.carettafriends.domain.Community
 import com.carettafriends.domain.Excavation
 import com.carettafriends.domain.Nest
 import com.carettafriends.ui.SaveFailure
@@ -212,46 +211,6 @@ fun ExcavationScreen(nest: Nest, repo: CarettaRepository, lang: String, onBack: 
             }
         }
     }
-}
-
-/** ~5-decimal (~1 m) coordinate for the report. */
-private fun trim5(v: Double): String = ((v * 100000).toLong() / 100000.0).toString()
-
-/** Build the excavation record (tutanak): a title + "Label: value" lines for the PDF export.
- *  internal so the nest-detail "⋮" menu can generate the same report without opening this screen. */
-internal fun excavationReport(
-    nest: Nest,
-    exc: Excavation,
-    community: Community,
-    s: AppStrings,
-    beachName: String,
-): Pair<String, List<String>> {
-    val d = exc.excavatedOn
-    val dateStr = d?.let { "${it.dayOfMonth} ${s.months[it.month.ordinal]} ${it.year}" } ?: ""
-    val authority = community.authorityName.ifBlank { s.authorityGeneric }
-    val lines = listOf(
-        nest.code + if (beachName.isNotBlank()) " · $beachName" else "",
-        "${trim5(nest.point.lat)}, ${trim5(nest.point.lng)}",
-        "${s.excDateLabel}: $dateStr",
-        "${s.excTeamLabel}: ${exc.team}",
-        "",
-        "${s.excShells}: ${exc.shells}",
-        "${s.excUnhatched}: ${exc.unhatched}",
-        "${s.excPipped}: ${exc.pipped}",
-        "${s.excInNest}: ${exc.inNest}",
-        "${s.excHelpedOut}: ${exc.helpedOut}",
-        // Clutch size belongs in the record: it's the denominator of both percentages below, and a
-        // tutanak without it can't be checked by whoever receives it.
-        "${s.excClutchTotal}: ${exc.eggsTotal}",
-        "",
-        "${s.excHatchingSuccess}: ${exc.hatchSuccessPct ?: 0}%",
-        "${s.excEmergenceSuccess}: ${exc.emergenceSuccessPct ?: 0}%",
-        "${s.hatchlingsReached}: ${exc.hatchlingsToSea}",
-        "",
-        "${s.excReportCoord}: $authority",
-        "Caretta Friends",
-    )
-    return s.excReportTitle to lines
 }
 
 @Composable

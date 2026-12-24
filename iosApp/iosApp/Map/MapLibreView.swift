@@ -17,6 +17,8 @@ struct MapPoint: Identifiable, Equatable {
     var openable: Bool = false
     /// Nest lifecycle phase → pin colour (incubating/soon/emerging/excavated/removed).
     var phase: String = ""
+    /// The nest is somewhere on this beach, its spot is unknown → hollow dot.
+    var approximate: Bool = false
 
     static func == (l: MapPoint, r: MapPoint) -> Bool {
         l.id == r.id &&
@@ -25,7 +27,8 @@ struct MapPoint: Identifiable, Equatable {
         l.title == r.title &&
         l.protectedBeach == r.protectedBeach &&
         l.openable == r.openable &&
-        l.phase == r.phase
+        l.phase == r.phase &&
+        l.approximate == r.approximate
     }
 }
 
@@ -57,6 +60,7 @@ final class IdentifiedAnnotation: MLNPointAnnotation {
     var pointID: String = ""
     var isBeach: Bool = false
     var phase: String = ""
+    var approximate: Bool = false
     /// true = protected (green dot), false = unprotected (amber dot); ignored for nests.
     var protectedBeach: Bool = true
     /// Community beach (tap opens the beach card) vs baked overview area (callout only).
@@ -352,7 +356,7 @@ struct MapLibreView: UIViewRepresentable {
             mapView.removeAnnotations(toRemove)
             let anns: [IdentifiedAnnotation] = nests.map { p in
                 let a = IdentifiedAnnotation()
-                a.pointID = p.id; a.isBeach = false; a.phase = p.phase
+                a.pointID = p.id; a.isBeach = false; a.phase = p.phase; a.approximate = p.approximate
                 a.coordinate = p.coordinate; a.title = p.title; a.subtitle = p.subtitle
                 return a
             }
@@ -363,12 +367,14 @@ struct MapLibreView: UIViewRepresentable {
         func mapView(_ mapView: MLNMapView, imageFor annotation: MLNAnnotation) -> MLNAnnotationImage? {
             guard let a = annotation as? IdentifiedAnnotation, !a.isBeach else { return nil }
             let phase = a.phase.isEmpty ? "incubating" : a.phase
-            if let cached = mapView.dequeueReusableAnnotationImage(withIdentifier: "nest-\(phase)") { return cached }
-            return MLNAnnotationImage(image: Self.nestDot(phase: phase), reuseIdentifier: "nest-\(phase)")
+            let look = "nest-\(phase)\(a.approximate ? "-approximate" : "")"
+            if let cached = mapView.dequeueReusableAnnotationImage(withIdentifier: look) { return cached }
+            return MLNAnnotationImage(image: Self.nestDot(phase: phase, hollow: a.approximate), reuseIdentifier: look)
         }
 
-        /// A coloured dot (white ring) for a nest's lifecycle phase. Drawn once per phase, then cached.
-        static func nestDot(phase: String) -> UIImage {
+        /// A coloured dot (white ring) for a nest's lifecycle phase, or a white one with a coloured
+        /// ring if its spot is unknown. Drawn once per phase, then cached.
+        static func nestDot(phase: String, hollow: Bool) -> UIImage {
             let color: UIColor
             switch phase {
             case "soon": color = UIColor(red: 0.88, green: 0.66, blue: 0.18, alpha: 1)      // amber
@@ -381,9 +387,9 @@ struct MapLibreView: UIViewRepresentable {
             let r = UIGraphicsImageRenderer(size: CGSize(width: d, height: d))
             return r.image { ctx in
                 let c = ctx.cgContext
-                c.setFillColor(UIColor.white.cgColor)
+                c.setFillColor((hollow ? color : .white).cgColor)
                 c.fillEllipse(in: CGRect(x: 0, y: 0, width: d, height: d))
-                c.setFillColor(color.cgColor)
+                c.setFillColor((hollow ? .white : color).cgColor)
                 c.fillEllipse(in: CGRect(x: ring, y: ring, width: d - 2 * ring, height: d - 2 * ring))
             }
         }

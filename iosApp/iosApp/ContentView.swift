@@ -172,7 +172,8 @@ struct MapTab: View {
                 id: p.id,
                 coordinate: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng),
                 title: p.title,
-                phase: p.status
+                phase: p.status,
+                approximate: p.approximate
             )
         }
     }

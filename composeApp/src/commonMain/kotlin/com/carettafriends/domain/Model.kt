@@ -295,6 +295,10 @@ data class Nest(
      *  the same thing in `mergeNest`; weather and photo uploads don't move it. */
     val updatedAtMillis: Long = 0L,
 ) {
+    /** False: the photo had no place, and [point] is only the middle of the beach it was put on. Never
+     *  show that as where the nest is. */
+    val spotKnown: Boolean get() = locationSource != LocationSource.NONE
+
     /** It has its photo and its place, and is unconfirmed only because no shore was known there. */
     val awaitsShoreCheck: Boolean
         get() = confidence == NestConfidence.UNCONFIRMED && photos.isNotEmpty() &&

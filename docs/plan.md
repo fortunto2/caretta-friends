@@ -52,9 +52,11 @@ Everything else automatic / smart-default. Offline-first: capture works with no 
     coastline nor outlines, and null means let it through: a volunteer standing over a fresh nest
     must never be blocked because our cache is empty.
   - Two gates in `AddNestScreen`: a red line under the coordinates the moment the photo is attached
-    (while the volunteer can still walk to the nest and re-shoot), and a blocking dialog on Save.
-    The way out is "check this spot" → `repo.discoverBeachAt()` re-queries OSM for beaches *and*
-    coastline around the point, for a shore the app hasn't discovered yet.
+    (while the volunteer can still walk to the nest and re-shoot), and a dialog on Save.
+    One way out is "check this spot" → `repo.discoverBeachAt()` re-queries OSM for beaches *and*
+    coastline around the point, for a shore the app hasn't discovered yet. The other needs no signal:
+    save it as unconfirmed, with its real position (`Nest.awaitsShoreCheck`). The next sync asks the
+    map about it and confirms it if there is a shore (`data/ShoreCheck.kt`).
   - Covered by `commonTest/domain/NestingGroundTest.kt` (first tests in the repo) with the real
     Gazipaşa geometry — `./gradlew :composeApp:iosSimulatorArm64Test`.
 - **Production data cleared** (`0009`, `0010`): every pre-launch record soft-deleted — nests, an
@@ -86,12 +88,16 @@ Everything else automatic / smart-default. Offline-first: capture works with no 
     to GZP-xx" (folds into the existing nest as an observation) before "it's a different nest".
 - **Capture actually works on Android** — the "camera" was a mock viewfinder whose shutter produced
   no photo (and iOS's in-form camera button opened that same mock). Android now launches the system
-  camera (`rememberCameraCapture`, TakePicture + FileProvider) and stamps the device's last known fix
-  into the JPEG's EXIF; iOS's in-form button hands over to its real native camera (`router.startAddNest()`).
+  camera (`rememberCameraCapture`, TakePicture + FileProvider) and stamps the device's fix
+  into the JPEG's EXIF, if it is at most a minute old and good to 50 m (`domain/DeviceFix.kt`, iOS too); iOS's in-form button hands over to its real native camera (`router.startAddNest()`).
   The mock `CameraScreen` and its route are gone.
 - **Gallery photos keep their location** (`PickedPhoto.lat/lng`) and back-date the nest from EXIF —
   on iOS. Android's photo picker redacts GPS unconditionally (see Gotchas), so the form now says so
   instead of silently pinning the nest to the beach centre.
+- **What a photo doesn't say stays unknown.** No position → `LocationSource.NONE`: `Nest.point` is the
+  beach centre then, so ask `Nest.spotKnown` before showing it as the nest's place (maps draw it hollow,
+  AR leaves it out, the excavation report says so). No date → `foundDateKnown = false`, `foundDate` is
+  the day of recording. Never fill either from the phone's position or clock for an imported photo.
 - **Platform-native dialogs** (`ui/PlatformDialog.kt`): `PlatformChoiceDialog` / `PlatformTextPrompt`
   are a real `UIAlertController` on iOS and a Material dialog on Android. Material dialogs inside the
   Compose screens were the main reason the iPhone build read as "an Android app": wrong radius,
@@ -332,7 +338,10 @@ pre-checks, ~14 min, when the browser session dropped).
 - **Android's photo picker always strips GPS** — `MediaStore.setRequireOriginal` can't reach its
   `content://media/picker/…` URIs, and ACCESS_MEDIA_LOCATION doesn't change that (verified on API
   36). A gallery import on Android has no coordinates, by platform design; capture is the only path
-  to a real fix there. iOS PHPicker keeps the EXIF, so the same code does work on iOS.
+  to a real fix there. iOS PHPicker keeps the EXIF.
+- **ImageIO's `kCGImageProperty…` constants are CFStrings, the maps it returns have Kotlin String keys**:
+  `map[kCGImagePropertyGPSDictionary]` compiles and is always null. Bridge the key first
+  (`CFBridgingRelease(CFRetain(name))`, see `PhotoPicker.ios.kt`).
 - **Launching IMAGE_CAPTURE needs a granted CAMERA permission** whenever the app *declares* it —
   otherwise Android refuses with "Permission Denial: … with revoked permission", and the camera
   simply never opens. Ask at the tap, then launch.

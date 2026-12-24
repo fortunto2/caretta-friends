@@ -29,7 +29,10 @@ composeApp/src/
   commonMain/kotlin/com/carettafriends/
     App.kt · CarettaApp.kt         — root, Navigator host, always-on BottomBar
     domain/Model.kt                — data classes + enums + AppState helpers (resolveMember, nestsBy, nestMapPhase…)
-    data/Repository.kt             — StateFlow repo, seed, TSD model, addNest/addUpdate, sync, nestDay/nestMapPhase, focusMap/takeMapFocus
+    data/Repository.kt             — StateFlow repo, TSD model, addNest/addUpdate, sync, nestDay/nestMapPhase, focusMap/takeMapFocus
+    data/Seed.kt FindDraft.kt ShoreCheck.kt MapPins.kt
+                                   — first-run data; the find form's photo with what comes from it; nests waiting
+                                     for a shore; what both maps show under each filter
     data/CloudBackend*.kt AuthBackend.kt LocalStore.kt WeatherClient.kt BeachDiscovery.kt
     content/AppStrings.kt          — ⚠️ Map-backed i18n catalog (255 getters, 3 mapOf bundles). See plan.md gotcha.
     content/GuideContent.kt        — L10n guide facts/articles

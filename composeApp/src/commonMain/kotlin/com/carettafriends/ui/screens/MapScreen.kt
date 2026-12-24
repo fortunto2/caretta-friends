@@ -120,7 +120,7 @@ fun MapScreen(
 
     val markers = buildList {
         state.mapPins(filter, tlDay.takeIf { timelapse }).forEach {
-            add(MapMarker(it.id, it.point.lat, it.point.lng, isViolation = it.kind == MapPin.Kind.VIOLATION, phase = it.phase))
+            add(MapMarker(it.id, it.point.lat, it.point.lng, isViolation = it.kind == MapPin.Kind.VIOLATION, phase = it.phase, approximate = it.approximate))
         }
         // Baked-in: the official protected nesting beaches (loaded from the by-country data file) —
         // green dots, always shown (zoom out for the whole-country overview).

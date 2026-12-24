@@ -29,7 +29,7 @@ struct ARNest: Identifiable {
     let id: String
     let code: String
     let status: String
-    let date: String                // found date "d.MM"
+    let date: String                // found date "d.MM", empty if unknown
     let coord: CLLocationCoordinate2D
     var world: SIMD3<Float> = .zero
     var screen: CGPoint = .zero
@@ -142,6 +142,10 @@ struct ARNestView: View {
     let onClose: () -> Void
     let onOpenNest: (String) -> Void
 
+    private func dateAndDistance(_ n: ARNest) -> String {
+        [n.date, distLabel(n.distance)].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     /// The nest closest to screen centre (and near) → shown as an expanded card at the bottom.
     private func centred(_ size: CGSize) -> ARNest? {
         let c = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -242,7 +246,7 @@ struct ARNestView: View {
                 .overlay(Circle().stroke(.white, lineWidth: 2))
             VStack(alignment: .leading, spacing: 1) {
                 Text(n.code).font(.footnote.weight(.heavy)).foregroundColor(.white)
-                Text("\(n.date) · \(distLabel(n.distance))")
+                Text(dateAndDistance(n))
                     .font(.caption2.weight(.semibold)).foregroundColor(.white.opacity(0.85))
             }
         }
@@ -259,7 +263,7 @@ struct ARNestView: View {
             Circle().fill(statusColor(n.status)).frame(width: 16, height: 16)
             VStack(alignment: .leading, spacing: 2) {
                 Text(n.code).font(.headline.weight(.heavy)).foregroundColor(.white)
-                Text("\(n.date) · \(distLabel(n.distance))").font(.caption).foregroundColor(.white.opacity(0.8))
+                Text(dateAndDistance(n)).font(.caption).foregroundColor(.white.opacity(0.8))
             }
             Spacer()
             Button { onOpenNest(n.id) } label: {

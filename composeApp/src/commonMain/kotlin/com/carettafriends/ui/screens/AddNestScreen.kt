@@ -58,6 +58,7 @@ import com.carettafriends.domain.ProtectionLevel
 import com.carettafriends.domain.SunExposure
 import com.carettafriends.domain.ViolationKind
 import com.carettafriends.domain.Visibility
+import com.carettafriends.domain.coordinateLabel
 import com.carettafriends.domain.distanceLabel
 import com.carettafriends.domain.distanceMeters
 import com.carettafriends.domain.metersFromNestingGround
@@ -214,7 +215,7 @@ fun AddNestScreen(
                 ) {
                     Text("📍", fontSize = 22.sp)
                     Column(Modifier.weight(1f)) {
-                        Text("${coord(shownPoint.lat)}, ${coord(shownPoint.lng)}", color = c.deep, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(fixPoint?.let(::coordinateLabel) ?: s.spotUnknown, color = c.deep, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
                         Text(
                             if (fixPoint != null) s.fromExif else s.noGpsInPhoto,
                             color = c.muted,
@@ -430,7 +431,8 @@ fun AddNestScreen(
         // before allowing a second nest to be created.
         duplicate?.let { hit ->
             val samePhoto = hit.reason == DuplicateReason.SAME_PHOTO
-            val which = "\n\n${hit.nest.code} · ${distanceLabel(hit.distanceM)}"
+            val which = "\n\n${hit.nest.code}" +
+                if (fixPoint != null && hit.nest.spotKnown) " · ${distanceLabel(hit.distanceM)}" else ""
             val locked = nestLockedText(hit.nest, state, s)
             // Nothing can be added there: say so and offer what does work.
             if (locked != null) PlatformChoiceDialog(
@@ -541,9 +543,6 @@ private fun StepBtn(label: String, onClick: () -> Unit) {
 }
 
 private fun PickedPhoto.pending() = PendingPhoto(path, lat, lng, hash, exifEpochMillis)
-
-/** Coordinate trimmed to ~4 decimals (≈11 m) for display. */
-private fun coord(v: Double): String = ((v * 10000).toLong() / 10000.0).toString()
 
 /** One choice inside a [Segmented] control. */
 private data class SegOption(val label: String, val selected: Boolean, val onClick: () -> Unit)

@@ -2,7 +2,6 @@ package com.carettafriends.data
 
 import com.carettafriends.domain.AppState
 import com.carettafriends.domain.GeoPoint
-import com.carettafriends.domain.LocationSource
 import com.carettafriends.domain.Nest
 import com.carettafriends.domain.distanceMeters
 import kotlin.math.abs
@@ -46,7 +45,7 @@ internal fun AppState.duplicateOf(point: GeoPoint, photoHash: String?, hasFix: B
     }
     if (!hasFix) return null
     return nests
-        .filter { it.locationSource != LocationSource.NONE }
+        .filter { it.spotKnown }
         .map { it to distanceMeters(point, it.point) }
         .filter { (_, d) -> d <= DUPLICATE_RADIUS_M }
         .minByOrNull { (_, d) -> d }
@@ -72,7 +71,7 @@ fun AppState.lookAlikes(nest: Nest): List<LookAlike> = nests.mapNotNull { other 
     val distance = distanceMeters(nest.point, other.point)
     val days = abs(nest.foundDate.toEpochDays() - other.foundDate.toEpochDays())
     val sameSpot = other.isNest == nest.isNest &&
-        nest.locationSource != LocationSource.NONE && other.locationSource != LocationSource.NONE &&
+        nest.spotKnown && other.spotKnown &&
         distance <= DUPLICATE_RADIUS_M &&
         days <= if (nest.isNest) maxOf(nest.incubationDaysEst, other.incubationDaysEst) else CRAWL_DAYS
     val samePhoto = nest.photos.any { p -> p.hash != null && other.photos.any { it.hash == p.hash } }

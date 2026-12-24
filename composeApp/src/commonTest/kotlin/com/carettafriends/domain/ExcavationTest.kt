@@ -1,5 +1,9 @@
 package com.carettafriends.domain
 
+import com.carettafriends.content.appStrings
+import com.carettafriends.content.excavationReport
+import com.carettafriends.data.crawl
+import com.carettafriends.data.seedCommunity
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -19,6 +23,18 @@ import kotlin.test.assertTrue
  * nest cannot send more hatchlings to the sea than it had eggs that hatched.
  */
 class ExcavationTest {
+
+    /** The record goes to the authority. The middle of the beach is not where the eggs were. */
+    @Test
+    fun the_report_gives_coordinates_only_if_they_are_the_nests() {
+        val located = crawl("n", "GZP-1").copy(point = GeoPoint(-0.5, 2.345678), locationSource = LocationSource.PHOTO_EXIF)
+        val unlocated = located.copy(locationSource = LocationSource.NONE)
+        val s = appStrings("en")
+        fun report(nest: Nest) = excavationReport(nest, Excavation(shells = 80), seedCommunity(), s, "Test Beach").second
+        assertTrue("-0.50000, 2.34568" in report(located), "${report(located)}")
+        assertTrue(s.spotUnknown in report(unlocated))
+        assertTrue(report(unlocated).none { "0.5" in it }, "${report(unlocated)}")
+    }
 
     /** A textbook clutch, everything consistent: 3 stuck in the chamber, all 3 dug out alive. */
     @Test

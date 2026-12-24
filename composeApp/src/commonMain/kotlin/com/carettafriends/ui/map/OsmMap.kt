@@ -23,6 +23,8 @@ data class MapMarker(
     val isViolation: Boolean = false,
     /** Nest lifecycle phase → dot colour (incubating/soon/emerging/excavated/removed). See nestMapPhase. */
     val phase: String = "",
+    /** The nest is somewhere on this beach, its spot is unknown → a hollow dot. */
+    val approximate: Boolean = false,
 )
 
 /**

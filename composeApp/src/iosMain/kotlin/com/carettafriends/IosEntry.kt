@@ -57,6 +57,8 @@ object SharedRepo {
 data class IosMapPoint(
     val id: String, val lat: Double, val lng: Double, val title: String, val status: String,
     val dateShort: String = "",
+    /** The nest is somewhere on this beach, its spot is unknown. */
+    val approximate: Boolean = false,
 )
 
 private fun shortDate(d: kotlinx.datetime.LocalDate): String =
@@ -71,13 +73,13 @@ fun mapPoints(filter: String, upToDay: Int): List<IosMapPoint> =
             MapPin.Kind.MARKER -> "mk:"
             MapPin.Kind.VIOLATION -> "vi:"
         }
-        IosMapPoint(prefix + it.id, it.point.lat, it.point.lng, it.title, it.phase)
+        IosMapPoint(prefix + it.id, it.point.lat, it.point.lng, it.title, it.phase, approximate = it.approximate)
     }
 
 const val ALL_DAYS = -1
 
-/** The nests the camera view can point at. */
-fun arNests(): List<IosMapPoint> = SharedRepo.repo.state.value.nests.map {
+/** The nests the camera view can point at: only those whose spot is known. */
+fun arNests(): List<IosMapPoint> = SharedRepo.repo.state.value.nests.filter { it.spotKnown }.map {
     IosMapPoint(it.id, it.point.lat, it.point.lng, it.code, nestMapPhase(it), if (it.foundDateKnown) shortDate(it.foundDate) else "")
 }
 

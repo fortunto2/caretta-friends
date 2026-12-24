@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.carettafriends.content.AppStrings
 import com.carettafriends.content.appStrings
+import com.carettafriends.content.excavationReport
+import com.carettafriends.content.spotLabel
 import com.carettafriends.data.CarettaRepository
 import com.carettafriends.data.LocalStore
 import com.carettafriends.data.LookAlike
@@ -235,7 +237,7 @@ fun NestDetailScreen(
 
             if (n.id in state.waiting.nests) NoticeBox(s.notSentYet, c.warn)
             remember(n, state.nests) { state.lookAlikes(n) }.take(MAX_LOOK_ALIKES).forEach {
-                NoticeBox(lookAlikeText(it, state, s), c.muted)
+                NoticeBox(lookAlikeText(it, n, state, s), c.muted)
             }
 
             if (n.awaitsShoreCheck) NoticeBox(s.shoreUnchecked, c.warn)
@@ -305,7 +307,7 @@ fun NestDetailScreen(
                 Column(Modifier.weight(1f)) {
                     Text(s.onMapWord, color = c.deep, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
                     Text(
-                        "${beach?.name?.plus(" · ") ?: ""}${fmtCoord(n.point.lat)}, ${fmtCoord(n.point.lng)}",
+                        "${beach?.name?.plus(" · ") ?: ""}${spotLabel(n, s)}",
                         color = c.muted, fontSize = 12.sp,
                     )
                 }
@@ -404,11 +406,13 @@ fun NestDetailScreen(
 /** More than a few boxes would bury the nest itself. */
 private const val MAX_LOOK_ALIKES = 3
 
-private fun lookAlikeText(hit: LookAlike, state: AppState, s: AppStrings): String {
+private fun lookAlikeText(hit: LookAlike, nest: Nest, state: AppState, s: AppStrings): String {
     val other = hit.nest
     val reason = (if (hit.sameNest) s.maybeSameNest else s.sameCodeElsewhere).replace("%s", other.code)
     val which = listOfNotNull(
-        state.beach(other.beachId)?.name, distanceLabel(hit.distanceM), fmtFoundDate(other, s), other.foundBy,
+        state.beach(other.beachId)?.name,
+        distanceLabel(hit.distanceM).takeIf { nest.spotKnown && other.spotKnown },
+        fmtFoundDate(other, s), other.foundBy,
     )
     return "$reason\n${which.joinToString(" · ")}"
 }
@@ -456,14 +460,6 @@ private fun AuthorMeta(author: String, authorKey: String, rest: String, onOpenMe
         )
         Text(rest, color = c.muted, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
     }
-}
-
-/** Format a lat/lng to ~5 decimals (~1 m) without String.format (unavailable in commonMain). */
-private fun fmtCoord(v: Double): String {
-    val scaled = (v * 100000).let { if (it < 0) (it - 0.5).toLong() else (it + 0.5).toLong() }
-    val whole = scaled / 100000
-    val frac = (if (scaled < 0) -scaled else scaled) % 100000
-    return "$whole." + frac.toString().padStart(5, '0')
 }
 
 /** Localized body for an auto-generated timeline entry — derived from the nest so it stays in the

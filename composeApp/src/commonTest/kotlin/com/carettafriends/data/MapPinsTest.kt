@@ -1,5 +1,6 @@
 package com.carettafriends.data
 
+import com.carettafriends.domain.LocationSource
 import com.carettafriends.domain.MarkerType
 import com.carettafriends.domain.NestStatus
 import com.carettafriends.domain.SimpleMarker
@@ -43,6 +44,14 @@ class MapPinsTest {
     fun the_timelapse_keeps_to_the_filter() {
         assertEquals(listOf("hatching", "dug"), ids("nests", lastWeek.toEpochDays()))
         assertEquals(listOf("hatching"), ids("hatching", lastWeek.toEpochDays()))
+    }
+
+    /** Several nests photographed without a place share the middle of their beach. */
+    @Test
+    fun a_nest_of_unknown_spot_is_not_drawn_as_an_exact_one() {
+        val pins = state.copy(nests = state.nests.map { if (it.id == "dug") it.copy(locationSource = LocationSource.NONE) else it })
+            .mapPins("nests")
+        assertEquals(listOf("dug"), pins.filter { it.approximate }.map { it.id })
     }
 
     @Test

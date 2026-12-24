@@ -121,6 +121,7 @@ class AppStrings(private val m: Map<String, String>, val months: List<String>) {
     val location: String get() = m.getValue("location")
     val fromExif: String get() = m.getValue("fromExif")
     val noGpsInPhoto: String get() = m.getValue("noGpsInPhoto")
+    val spotUnknown: String get() = m.getValue("spotUnknown")
     val confirmed: String get() = m.getValue("confirmed")
     val unconfirmed: String get() = m.getValue("unconfirmed")
     val detectedFrom: String get() = m.getValue("detectedFrom")
@@ -448,6 +449,7 @@ private fun enStrings() = AppStrings(
         "location" to "Location",
         "fromExif" to "From photo · EXIF",
         "noGpsInPhoto" to "No GPS in photo — set to the beach",
+        "spotUnknown" to "Exact spot unknown",
         "confirmed" to "Confirmed ✓",
         "unconfirmed" to "Unconfirmed",
         "detectedFrom" to "Detected from your location",
@@ -768,6 +770,7 @@ private fun ruStrings() = AppStrings(
         "location" to "Локация",
         "fromExif" to "Из фото · EXIF",
         "noGpsInPhoto" to "В фото нет GPS — привязано к пляжу",
+        "spotUnknown" to "Точное место неизвестно",
         "confirmed" to "Подтверждено ✓",
         "unconfirmed" to "Не подтверждено",
         "detectedFrom" to "Определено по локации",
@@ -1088,6 +1091,7 @@ private fun trStrings() = AppStrings(
         "location" to "Konum",
         "fromExif" to "Fotoğraftan · EXIF",
         "noGpsInPhoto" to "Fotoğrafta GPS yok — plaja bağlandı",
+        "spotUnknown" to "Kesin yer bilinmiyor",
         "confirmed" to "Onaylandı ✓",
         "unconfirmed" to "Onaysız",
         "detectedFrom" to "Konumundan algılandı",
