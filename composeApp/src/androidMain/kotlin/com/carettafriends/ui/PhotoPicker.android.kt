@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
-import android.location.LocationManager
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -71,11 +70,15 @@ actual fun rememberGalleryPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit {
  * Take a photo with the system camera and hand back the file plus the device's location.
  *
  * Android's camera app does not reliably write GPS into the EXIF (it's an opt-in setting, off by
- * default), so we stamp our own last known fix into the file — a nest without coordinates is close
- * to useless in the field. Replaces the mock viewfinder screen, whose shutter produced no photo.
+ * default), so we stamp our own fix into the file — a nest without coordinates is close
+ * to useless in the field. If the phone has no good one yet, the photo is handed over without a place
+ * and [onLocated] brings it a moment later. The file is left alone then: it may be on its way out. Replaces the mock viewfinder screen, whose shutter produced no photo.
  */
 @Composable
-actual fun rememberCameraCapture(onCaptured: (PickedPhoto?) -> Unit): (() -> Unit)? {
+actual fun rememberCameraCapture(
+    onCaptured: (PickedPhoto?) -> Unit,
+    onLocated: (PickedPhoto) -> Unit,
+): (() -> Unit)? {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var target by remember { mutableStateOf<File?>(null) }
@@ -88,22 +91,23 @@ actual fun rememberCameraCapture(onCaptured: (PickedPhoto?) -> Unit): (() -> Uni
         // Writing EXIF, copying into the gallery and hashing are all file work — off the main thread.
         scope.launch {
             val shot = withContext(Dispatchers.IO) {
-                val fix = lastKnownFix(context)
+                val fix = knownFix(context)
                 if (fix != null) {
                     runCatching {
-                        ExifInterface(file.absolutePath).apply { setLatLong(fix.first, fix.second); saveAttributes() }
+                        ExifInterface(file.absolutePath).apply { setLatLong(fix.lat, fix.lng); saveAttributes() }
                     }
                 }
                 saveToGallery(context, file)
                 PickedPhoto(
                     path = file.absolutePath,
                     exifEpochMillis = System.currentTimeMillis(),
-                    lat = fix?.first,
-                    lng = fix?.second,
+                    lat = fix?.lat,
+                    lng = fix?.lng,
                     hash = photoFingerprint(file.absolutePath),
                 )
             }
             onCaptured(shot)
+            if (shot.lat == null) lookForFix(context)?.let { onLocated(shot.copy(lat = it.lat, lng = it.lng)) }
         }
     }
     val open = {
@@ -152,22 +156,6 @@ private fun saveToGallery(context: Context, file: File) {
         resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
     }
 }
-
-/** Last known position from any enabled provider, or null without a fix / permission. */
-private fun lastKnownFix(context: Context): Pair<Double, Double>? = runCatching {
-    if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) !=
-        PackageManager.PERMISSION_GRANTED &&
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) !=
-        PackageManager.PERMISSION_GRANTED
-    ) {
-        return null
-    }
-    val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-    lm.getProviders(true)
-        .mapNotNull { p -> lm.getLastKnownLocation(p) }
-        .maxByOrNull { it.time }
-        ?.let { it.latitude to it.longitude }
-}.getOrNull()
 
 /** What a photo's EXIF can tell us: when and where it was taken. Any field may be missing. */
 private data class ExifMeta(val millis: Long?, val lat: Double?, val lng: Double?)

@@ -73,9 +73,7 @@ struct CameraCaptureView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            camera.onPhoto = { image in
-                process(image, origin: PhotoOrigin(location: location.current, date: Date()), sourceId: nil)
-            }
+            camera.onPhoto = { image in placeAndProcess(image, taken: Date()) }
             camera.start()
             location.start()
             recents.load()
@@ -186,6 +184,17 @@ struct CameraCaptureView: View {
             await MainActor.run {
                 process(image, origin: PhotoOrigin(imported: data), sourceId: item.itemIdentifier)
             }
+        }
+    }
+
+    /// A live shot: give the phone a few seconds to find out where it is, if it doesn't know yet.
+    private func placeAndProcess(_ image: UIImage, taken: Date) {
+        guard !isProcessing else { return }
+        isProcessing = true
+        Task { @MainActor in
+            let place = await location.fix(at: taken)
+            isProcessing = false
+            process(image, origin: PhotoOrigin(location: place, date: taken), sourceId: nil)
         }
     }
 
@@ -403,6 +412,24 @@ final class LocationProvider: NSObject, ObservableObject, CLLocationManagerDeleg
     }
 
     func start() { manager.requestWhenInUseAuthorization() }
+
+    /// Where the phone was at `moment`, or nil if nothing trustworthy comes within five seconds.
+    @MainActor
+    func fix(at moment: Date) async -> CLLocation? {
+        let canImprove = [.authorizedWhenInUse, .authorizedAlways].contains(manager.authorizationStatus)
+            && manager.accuracyAuthorization == .fullAccuracy
+        for attempt in 0...20 {
+            if attempt > 0 {
+                guard canImprove else { break }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            if let here = current {
+                let age = Int64(abs(moment.timeIntervalSince(here.timestamp)) * 1000)
+                if IosEntryKt.usableFix(ageMillis: age, accuracyM: here.horizontalAccuracy) { return here }
+            }
+        }
+        return nil
+    }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         switch manager.authorizationStatus {

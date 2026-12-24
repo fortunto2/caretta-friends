@@ -10,6 +10,7 @@ import com.carettafriends.data.CarettaRepository
 import com.carettafriends.data.SaveOutcome
 import com.carettafriends.domain.GeoPoint
 import com.carettafriends.domain.PendingPhoto
+import com.carettafriends.domain.isUsableFix
 import com.carettafriends.domain.nearestBeach
 import com.carettafriends.ui.components.EmptyHint
 import com.carettafriends.ui.exifLocation
@@ -208,6 +209,9 @@ fun photoFacts(original: NSData): IosPhotoFacts {
     val at = image?.let { exifLocation(it) }
     return IosPhotoFacts(at != null, at?.first ?: 0.0, at?.second ?: 0.0, image?.let { exifMillis(it) } ?: 0L)
 }
+
+/** May the phone's position be taken for the photo's? The same rule as on Android. */
+fun usableFix(ageMillis: Long, accuracyM: Double): Boolean = isUsableFix(ageMillis, accuracyM)
 
 /** Called from Swift after the native camera captures/picks a photo (with optional GPS).
  *  [takenMillis] is 0 when nobody knows when it was taken.

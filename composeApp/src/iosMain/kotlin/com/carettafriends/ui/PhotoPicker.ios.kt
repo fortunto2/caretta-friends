@@ -47,7 +47,10 @@ actual fun rememberGalleryPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit {
 
 /** iOS captures through its own native camera screen (SwiftUI shell), not through Compose. */
 @Composable
-actual fun rememberCameraCapture(onCaptured: (PickedPhoto?) -> Unit): (() -> Unit)? = null
+actual fun rememberCameraCapture(
+    onCaptured: (PickedPhoto?) -> Unit,
+    onLocated: (PickedPhoto) -> Unit,
+): (() -> Unit)? = null
 
 @OptIn(ExperimentalForeignApi::class)
 private class PhotoPickerDelegate : NSObject(), PHPickerViewControllerDelegateProtocol {

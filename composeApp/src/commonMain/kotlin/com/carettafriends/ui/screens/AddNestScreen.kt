@@ -104,7 +104,10 @@ fun AddNestScreen(
     val galleryPick = rememberGalleryPicker { picked -> picked?.let { attach(it.pending()) } }
     // Android captures through the system camera right here; iOS returns null and routes to its own
     // native camera screen via [onCamera].
-    val cameraCapture = rememberCameraCapture { shot -> shot?.let { attach(it.pending()) } }
+    val cameraCapture = rememberCameraCapture(
+        onCaptured = { shot -> shot?.let { attach(it.pending()) } },
+        onLocated = { shot -> draft = draft.withPlaceOf(shot.pending(), state) },
+    )
     val photoPath = draft.photo?.path
     val hasPhoto = photoPath != null
     val photoHash = draft.photo?.hash

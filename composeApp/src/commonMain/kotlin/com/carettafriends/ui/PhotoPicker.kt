@@ -32,4 +32,8 @@ expect fun rememberGalleryPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit
  * capture on Android produce a real photo with real coordinates instead of a mock viewfinder.
  */
 @Composable
-expect fun rememberCameraCapture(onCaptured: (PickedPhoto?) -> Unit): (() -> Unit)?
+expect fun rememberCameraCapture(
+    onCaptured: (PickedPhoto?) -> Unit,
+    /** The same photo again, with its place, when the phone found out where it is only afterwards. */
+    onLocated: (PickedPhoto) -> Unit,
+): (() -> Unit)?

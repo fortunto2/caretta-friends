@@ -54,6 +54,17 @@ class FindDraftTest {
     }
 
     @Test
+    fun a_place_found_late_goes_to_its_own_photo_only() {
+        val unplaced = fromCamera.copy(lat = null, lng = null)
+        val waiting = newFindDraft(null, state).withPhoto(unplaced, state)
+        assertEquals("b", waiting.withPlaceOf(fromCamera, state).beach.id)
+        assertEquals(fromCamera, waiting.withPlaceOf(fromCamera, state).photo)
+
+        val replaced = waiting.withPhoto(fromGallery, state)
+        assertEquals(replaced, replaced.withPlaceOf(fromCamera, state), "the photo taken back came again")
+    }
+
+    @Test
     fun what_the_volunteer_chose_by_hand_survives_another_photo() {
         val chosen = newFindDraft(fromGallery, state).withBeach(home).withDate(today()).withPhoto(fromGallery, state)
         assertEquals(listOf("home", today()), listOf(chosen.beach.id, chosen.foundDate))

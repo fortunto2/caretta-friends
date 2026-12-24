@@ -31,6 +31,10 @@ data class FindDraft(
         foundDate = if (datePicked) foundDate else dateOf(new),
     )
 
+    /** The place of a photo that came without one, unless another photo has replaced it meanwhile. */
+    fun withPlaceOf(located: PendingPhoto, state: AppState): FindDraft =
+        if (photo?.path == located.path) withPhoto(located, state) else this
+
     fun withBeach(picked: Beach) = copy(beach = picked, beachPicked = true)
 
     fun withDate(picked: LocalDate) = copy(foundDate = picked, datePicked = true)
