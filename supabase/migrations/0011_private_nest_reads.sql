@@ -20,6 +20,11 @@
 --   • Your own private records still sync up and down under the account that recorded them. After a
 --     reinstall with an anonymous account, or after deleting the account, they come back to nobody:
 --     only an admin can read them.
+--   • The same happens to private records made before signing in to an EXISTING email account: they belong
+--     to the anonymous uid the phone had then, so they stay on that phone and no longer reach the
+--     volunteer's other devices. An admin can hand them over:
+--       update nests set owner_id = '<account uid>' where owner_id = '<old uid>';  -- markers alike
+--     Saving the current account under an email keeps the uid and is not affected.
 --   • A private record of someone else that a phone cached BEFORE this migration stays on that phone.
 --     The merge is a union, so the server cannot take it back, not even by deleting the record: the
 --     tombstone of a private row is hidden as well, because the row still carries its coordinates.
