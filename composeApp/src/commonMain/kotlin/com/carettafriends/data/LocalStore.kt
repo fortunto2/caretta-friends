@@ -134,6 +134,32 @@ open class FileStore(private val fs: FileSystem, private val root: () -> Path) {
         }
     }
 
+    /**
+     * Copy a picked photo in here, where it stays until the app deletes it. Returns the path of a
+     * complete copy, or null, in which case nothing is left behind.
+     */
+    fun importPhoto(from: String): String? {
+        val dest = root() / "nest_${newUuid()}.jpg"
+        return try {
+            fs.copy(from.toPath(), dest)
+            check(fs.metadata(dest).size == fs.metadata(from.toPath()).size) { "incomplete copy" }
+            dest.toString()
+        } catch (e: Throwable) {
+            runCatching { fs.delete(dest, mustExist = false) }
+            null
+        }
+    }
+
+    /**
+     * Where the photo recorded at [stored] is now, or null if this phone doesn't have it. Records
+     * hold absolute paths, and iOS moves the app's directory with every update: the file is still
+     * here, under the same name.
+     */
+    fun locatePhoto(stored: String): String? {
+        if (existsAbs(stored)) return stored
+        return runCatching { (root() / stored.toPath().name).toString() }.getOrNull()?.takeIf { existsAbs(it) }
+    }
+
     /** Does a file exist at this ABSOLUTE path? */
     fun existsAbs(absPath: String): Boolean = try {
         fs.exists(absPath.toPath())

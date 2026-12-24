@@ -43,6 +43,7 @@ import androidx.compose.ui.window.Dialog
 import com.carettafriends.content.AppStrings
 import com.carettafriends.content.appStrings
 import com.carettafriends.data.CarettaRepository
+import com.carettafriends.data.LocalStore
 import com.carettafriends.data.LookAlike
 import com.carettafriends.data.SaveOutcome
 import com.carettafriends.data.platformShareImage
@@ -202,7 +203,9 @@ fun NestDetailScreen(
                         .padding(10.dp)
                         .clip(CircleShape)
                         .clickable {
-                            platformShareImage(path, "${n.code} · ${beach?.name ?: ""} · ${fmtDate(n.foundDate, s)}")
+                            LocalStore.locatePhoto(path)?.let {
+                                platformShareImage(it, "${n.code} · ${beach?.name ?: ""} · ${fmtDate(n.foundDate, s)}")
+                            }
                         },
                 )
             }

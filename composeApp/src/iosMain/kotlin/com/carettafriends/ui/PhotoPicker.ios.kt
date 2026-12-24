@@ -2,17 +2,15 @@ package com.carettafriends.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import com.carettafriends.data.LocalStore
 import com.carettafriends.data.photoFingerprint
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import platform.CoreImage.CIImage
-import platform.Foundation.NSFileManager
 import platform.Foundation.NSNumber
-import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
-import platform.Foundation.NSUUID
 import platform.ImageIO.kCGImagePropertyExifDateTimeOriginal
 import platform.ImageIO.kCGImagePropertyExifDictionary
 import platform.ImageIO.kCGImagePropertyGPSDictionary
@@ -61,13 +59,13 @@ private class PhotoPickerDelegate : NSObject(), PHPickerViewControllerDelegatePr
             return
         }
         result.itemProvider.loadFileRepresentationForTypeIdentifier("public.image") { url: NSURL?, _ ->
-            val path = url?.path
-            if (path == null) {
+            // The file rep is a temp URL that disappears after the block. The copy goes where the app
+            // keeps its records, not to the temporary directory: iOS empties that one, and without
+            // signal this may be the only copy of the evidence for days.
+            val dest = url?.path?.let { LocalStore.importPhoto(it) }
+            if (dest == null) {
                 finish(cb, null)
             } else {
-                // The file rep is a temp URL that disappears after the block — copy it out.
-                val dest = NSTemporaryDirectory() + "nest_" + NSUUID().UUIDString() + ".jpg"
-                NSFileManager.defaultManager.copyItemAtPath(path, toPath = dest, error = null)
                 val gps = exifLocation(dest)
                 finish(
                     cb,

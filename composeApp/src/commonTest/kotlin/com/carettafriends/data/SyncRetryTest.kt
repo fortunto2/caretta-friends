@@ -2,6 +2,8 @@ package com.carettafriends.data
 
 import com.carettafriends.content.appStrings
 import com.carettafriends.domain.MarkerType
+import com.carettafriends.domain.PhotoRef
+import com.carettafriends.domain.PhotoSource
 import com.carettafriends.domain.SimpleMarker
 import com.carettafriends.domain.Unsent
 import com.carettafriends.domain.UpdateKind
@@ -109,6 +111,24 @@ class SyncRetryTest {
         repo.onForeground()
         delay(200)
         assertEquals(2, uploads.value.size)
+    }
+
+    /** iOS gives the app another directory with every update; the record still names the old one. */
+    @Test
+    fun a_photo_is_still_found_after_an_update_moved_the_app() = runBlocking<Unit> {
+        val moved = PhotoRef("ph", PhotoSource.GALLERY, localUri = "/before/the/update/nest_1.jpg")
+        val old = installedState(listOf(crawl("n", "GZP-1", ME).copy(photos = listOf(moved))))
+        phone.install(old.copy(profile = old.profile.copy(userId = ME)))
+        FileSystem.SYSTEM.write(phone.dir / "nest_1.jpg") { writeUtf8("a picture") }
+        val uploaded = MutableStateFlow<String?>(null)
+        phone.launch(photos = object : PhotoStorage {
+            override suspend fun upload(path: String, bytes: ByteArray): String? {
+                uploaded.value = bytes.decodeToString()
+                return path
+            }
+            override suspend fun download(path: String): ByteArray? = null
+        })
+        eventually("the picture is sent") { uploaded.value == "a picture" }
     }
 
     /** One record the server won't take must neither count as sent, nor block the rest, nor be asked

@@ -5,12 +5,14 @@ import okio.FileSystem
 import okio.ForwardingFileSystem
 import okio.IOException
 import okio.Path
+import okio.Path.Companion.toPath
 import okio.Sink
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -88,6 +90,28 @@ class FileStoreTest {
 
         repeat(3) { store.writeText("state", "<seed>", keepPrevious = true) }
         assertEquals("<20 ne", store.readText("state.unreadable-1"))
+    }
+
+    /** The picker's file goes away by itself, so ours has to be a whole one of its own. */
+    @Test
+    fun a_picked_photo_is_copied_in_whole_or_not_at_all() {
+        val fs = FaultyFileSystem(disk)
+        val store = FileStore(fs) { dir / "app" }
+        disk.createDirectories(dir / "app")
+        val picked = dir / "picked.jpg"
+        disk.write(picked) { writeUtf8("a picture") }
+
+        fs.full = true
+        assertNull(store.importPhoto(picked.toString()))
+        assertEquals(emptyList(), disk.list(dir / "app"), "half a photo was left behind")
+
+        fs.full = false
+        val copy = assertNotNull(store.importPhoto(picked.toString()))
+        disk.delete(picked)
+        assertEquals("a picture", store.readBytesAbs(copy)?.decodeToString())
+        assertEquals(listOf(dir / "app"), listOf(copy.toPath().parent), "kept outside the app's own directory")
+        store.deletePhotos()
+        assertEquals(emptyList(), disk.list(dir / "app"), "deleting the account leaves the photo")
     }
 
     @Test

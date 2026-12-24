@@ -87,7 +87,7 @@ object PhotoFiles {
 
     /** A readable local path for [photo], downloading the shared copy if this device lacks the file. */
     suspend fun localPath(photo: PhotoRef): String? {
-        photo.localUri?.takeIf { LocalStore.existsAbs(it) }?.let { return it }
+        photo.localUri?.let { LocalStore.locatePhoto(it) }?.let { return it }
         // Every read and write of the memo goes through the lock — a plain map shared between the
         // UI thread and the download coroutines corrupts under a resize.
         return lock.withLock {

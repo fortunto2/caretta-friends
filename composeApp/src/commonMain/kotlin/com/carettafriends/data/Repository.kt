@@ -432,8 +432,8 @@ class CarettaRepository internal constructor(
         for (nest in s.nests.filter { s.canEdit(it) }) {
             for (photo in nest.photos) {
                 if (photo.remotePath != null || photo.id in refusedPhotos) continue
-                val local = photo.localUri?.takeIf { LocalStore.existsAbs(it) } ?: continue
-                val bytes = LocalStore.readBytesAbs(local) ?: continue
+                val local = photo.localUri?.let { store.locatePhoto(it) } ?: continue
+                val bytes = store.readBytesAbs(local) ?: continue
                 if (owner == null) return false     // not signed in yet
                 // The coordinate belongs on the nest record, not inside the file: a photo that
                 // leaves the phone should not carry its own map to a protected nesting beach.
