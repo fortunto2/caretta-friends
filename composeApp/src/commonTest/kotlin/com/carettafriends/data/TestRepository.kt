@@ -67,7 +67,10 @@ internal class TestPhone(val cloud: FakeCloud = FakeCloud()) {
     fun files(): Map<String, String> = FileSystem.SYSTEM.list(dir)
         .associate { it.name to runCatching { FileSystem.SYSTEM.read(it) { readUtf8() } }.getOrDefault("") }
 
-    fun discard() = FileSystem.SYSTEM.deleteRecursively(dir)
+    /** Best effort: the repository has no off switch and may be saving into the directory right now. */
+    fun discard() {
+        runCatching { FileSystem.SYSTEM.deleteRecursively(dir) }
+    }
 }
 
 /** A state whose beaches and shoreline are fresh, so start-up has no reason to ask OpenStreetMap. */

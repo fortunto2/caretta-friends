@@ -64,18 +64,23 @@ class RepositorySaveTest {
         assertNull(repo.saveUpdate("gone", UpdateKind.OBSERVATION, "seen"), "no such nest to add to")
     }
 
+    /** With no previous copy it falls back to the seed instead; [FileStoreTest] covers that, because
+     *  a seeded start asks OpenStreetMap for beaches and a test must not. */
     @Test
-    fun an_unreadable_state_is_not_replaced_by_an_empty_one() = runBlocking<Unit> {
-        val damaged = testJson.encodeToString(
+    fun an_unreadable_state_is_kept_and_the_previous_one_opened() = runBlocking<Unit> {
+        val previous = testJson.encodeToString(
             com.carettafriends.domain.AppState.serializer(),
             installedState(listOf(crawl("old", "GZP-7"))),
-        ).dropLast(40)
+        )
+        val damaged = previous.dropLast(40)
         FileSystem.SYSTEM.write(phone.dir / INSTALLED_STATE_FILE) { writeUtf8(damaged) }
+        FileSystem.SYSTEM.write(phone.dir / "$INSTALLED_STATE_FILE.previous") { writeUtf8(previous) }
 
         val repo = phone.launch()
+        assertNotNull(repo.state.value.nest("old"), "the previous copy was not used")
         repo.setDisplayName("Somebody")
         eventually("the new state is saved") { phone.stateOnDisk()?.profile?.displayName == "Somebody" }
-        assertTrue(damaged in phone.files().values, "the only copy of the records was overwritten")
+        assertTrue(damaged in phone.files().values, "the unreadable copy was overwritten")
     }
 
     @Test
