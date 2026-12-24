@@ -20,14 +20,15 @@ import kotlinx.datetime.minus
 data class FindDraft(
     val beach: Beach,
     val photo: PendingPhoto? = null,
-    val foundDate: LocalDate = today(),
+    /** Null: the photo doesn't say when, and the volunteer hasn't either. */
+    val foundDate: LocalDate? = today(),
     val beachPicked: Boolean = false,
     private val datePicked: Boolean = false,
 ) {
     fun withPhoto(new: PendingPhoto, state: AppState): FindDraft = copy(
         photo = new,
         beach = if (beachPicked) beach else state.beachFor(new.fix),
-        foundDate = if (datePicked) foundDate else dateOf(new) ?: today(),
+        foundDate = if (datePicked) foundDate else dateOf(new),
     )
 
     fun withBeach(picked: Beach) = copy(beach = picked, beachPicked = true)
@@ -46,6 +47,7 @@ private fun AppState.beachFor(fix: GeoPoint?): Beach =
         ?: beaches.firstOrNull { it.id == profile.homeBeachId }
         ?: beaches.first()
 
+/** The day it was taken, if the photo says so and a find may be dated that far back. */
 private fun dateOf(photo: PendingPhoto): LocalDate? =
     photo.takenMillis?.let { localDateOf(it) }
         ?.takeIf { it in today().minus(DatePeriod(days = MAX_BACKDATE_DAYS))..today() }

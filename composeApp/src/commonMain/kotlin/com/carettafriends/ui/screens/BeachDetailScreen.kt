@@ -148,6 +148,7 @@ private fun StatCard(value: String, label: String, modifier: Modifier = Modifier
 internal fun NestListItem(nest: Nest, s: AppStrings, onOpenNest: (String) -> Unit) {
     val c = caretta
     val last = nest.updates.lastOrNull()
+    val day = if (nest.foundDateKnown) "${s.dayWord} ${nestDay(nest)}" else s.foundDateUnknown
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface)
             .border(1.dp, c.line, RoundedCornerShape(16.dp)).clickable { onOpenNest(nest.id) }.padding(10.dp),
@@ -165,14 +166,14 @@ internal fun NestListItem(nest: Nest, s: AppStrings, onOpenNest: (String) -> Uni
                 StatusPill(nest.status, s)
             }
             Text(
-                last?.let { timelineBody(it, nest, s) }?.ifBlank { "${s.dayWord} ${nestDay(nest)}" } ?: "${s.dayWord} ${nestDay(nest)}",
+                last?.let { timelineBody(it, nest, s) }?.ifBlank { day } ?: day,
                 color = c.muted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,
             )
         }
-        if (nest.photos.firstOrNull()?.localUri == null) Pill("${s.dayWord} ${nestDay(nest)}", c.sea)
+        if (nest.photos.firstOrNull()?.localUri == null) Pill(day, c.sea)
         Text("›", color = c.muted, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
     }
 }

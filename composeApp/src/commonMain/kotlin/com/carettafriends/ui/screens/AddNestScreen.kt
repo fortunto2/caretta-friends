@@ -227,6 +227,9 @@ fun AddNestScreen(
             if (fixPoint == null && markerType == MarkerType.NEST) {
                 Text(s.noGpsWarn, color = c.coral, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
             }
+            if (foundDate == null && markerType == MarkerType.NEST) {
+                Text(s.noDateWarn, color = c.coral, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+            }
             // Said here, the moment the photo is attached, rather than only at Save — the volunteer
             // can still walk to the nest and re-shoot it while they're on the beach.
             offBeachM?.let {
@@ -335,13 +338,23 @@ fun AddNestScreen(
                     SectionLabel(s.nestFoundDate)
                     val minDate = today().minus(DatePeriod(days = MAX_BACKDATE_DAYS))
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        StepBtn("−") { if (foundDate > minDate) draft = draft.withDate(foundDate.minus(DatePeriod(days = 1))) }
+                        StepBtn("−") {
+                            val day = foundDate?.minus(DatePeriod(days = 1)) ?: today()
+                            if (day >= minDate) draft = draft.withDate(day)
+                        }
                         Text(
-                            if (foundDate == today()) s.today else "${foundDate.dayOfMonth} ${s.months[foundDate.month.ordinal]}",
+                            when (foundDate) {
+                                null -> s.foundDateUnknown
+                                today() -> s.today
+                                else -> "${foundDate.dayOfMonth} ${s.months[foundDate.month.ordinal]}"
+                            },
                             color = c.deep, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.weight(1f),
                         )
-                        StepBtn("+") { if (foundDate < today()) draft = draft.withDate(foundDate.plus(DatePeriod(days = 1))) }
+                        StepBtn("+") {
+                            val day = foundDate?.plus(DatePeriod(days = 1)) ?: today()
+                            if (day <= today()) draft = draft.withDate(day)
+                        }
                     }
                 }
             }

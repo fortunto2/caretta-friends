@@ -113,6 +113,10 @@ class StalePhoneTest {
         assertEquals(earlier, mergeNest(incubating, local.copy(foundDate = earlier), incubating.copy(updatedAtMillis = 500)).foundDate)
         // Put back by an old version: not a correction.
         assertEquals(day, mergeNest(incubating, local, incubating.copy(foundDate = earlier, updatedAtMillis = 50)).foundDate)
+        // Whether the date is known goes with the date.
+        val undated = incubating.copy(foundDateKnown = false)
+        assertEquals(true, mergeNest(undated, undated.copy(foundDateKnown = true, updatedAtMillis = 200), undated).foundDateKnown)
+        assertEquals(false, mergeNest(undated, undated.copy(updatedAtMillis = 200), undated).foundDateKnown)
 
         val lost = incubating.copy(status = NestStatus.LOST)
         assertEquals(NestStatus.INCUBATING, mergeNest(lost, incubating, lost).status, "a verdict can't be taken back")

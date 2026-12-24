@@ -48,12 +48,12 @@ fun StatsScreen(state: AppState, onBack: () -> Unit) {
     // Nests found per day (last 14 days).
     val perDay: List<Pair<String, Int>> = (13 downTo 0).map { back ->
         val d = LocalDate.fromEpochDays(today.toEpochDays() - back)
-        "${d.dayOfMonth}" to nests.count { it.foundDate == d }
+        "${d.dayOfMonth}" to nests.count { it.foundDateKnown && it.foundDate == d }
     }
 
     // Hatch-window forecast: expected emergence = foundDate + incubation, grouped into the next 8 weeks.
     val activeNests = nests.filter { it.status == NestStatus.INCUBATING || it.status == NestStatus.HATCHING }
-    val hatchEpoch = activeNests.map { it.foundDate.toEpochDays() + it.incubationDaysEst }
+    val hatchEpoch = activeNests.filter { it.foundDateKnown }.map { it.foundDate.toEpochDays() + it.incubationDaysEst }
     val forecast: List<Pair<String, Int>> = (0..7).map { w ->
         val start = today.toEpochDays() + w * 7
         "W${w + 1}" to hatchEpoch.count { it in start..(start + 6) }

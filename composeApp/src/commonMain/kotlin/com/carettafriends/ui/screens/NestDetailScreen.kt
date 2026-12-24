@@ -204,7 +204,7 @@ fun NestDetailScreen(
                         .clip(CircleShape)
                         .clickable {
                             LocalStore.locatePhoto(path)?.let {
-                                platformShareImage(it, "${n.code} · ${beach?.name ?: ""} · ${fmtDate(n.foundDate, s)}")
+                                platformShareImage(it, "${n.code} · ${beach?.name ?: ""} · ${fmtFoundDate(n, s)}")
                             }
                         },
                 )
@@ -220,7 +220,7 @@ fun NestDetailScreen(
                 Column(Modifier.weight(1f)) {
                     Text(n.code, color = c.deep, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
                     Text(
-                        "${beach?.name ?: s.beachWord} · ${s.foundWord} ${fmtDate(n.foundDate, s)}" + if (locked == null) "  ✎" else "",
+                        "${beach?.name ?: s.beachWord} · ${if (n.foundDateKnown) "${s.foundWord} " else ""}${fmtFoundDate(n, s)}" + if (locked == null) "  ✎" else "",
                         color = c.muted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -314,7 +314,7 @@ fun NestDetailScreen(
             CarettaCard {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CountdownRing(day = nestDay(n), total = n.incubationDaysEst, dayLabel = s.dayLabel)
+                        if (n.foundDateKnown) CountdownRing(day = nestDay(n), total = n.incubationDaysEst, dayLabel = s.dayLabel)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SectionLabel(s.hatchWindow)
                             Text(
@@ -346,7 +346,7 @@ fun NestDetailScreen(
             // Timeline.
             SectionLabel(s.timeline)
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                n.updates.asReversed().forEach { u -> TimelineRow(u, timelineBody(u, n, s), s, onOpenMember) }
+                n.updates.asReversed().forEach { u -> TimelineRow(u, n, s, onOpenMember) }
             }
 
             // ONE "add update" — photo + note + condition in a single entity (was 3 buttons).
@@ -406,7 +406,7 @@ private fun lookAlikeText(hit: LookAlike, state: AppState, s: AppStrings): Strin
     val other = hit.nest
     val reason = (if (hit.sameNest) s.maybeSameNest else s.sameCodeElsewhere).replace("%s", other.code)
     val which = listOfNotNull(
-        state.beach(other.beachId)?.name, distanceLabel(hit.distanceM), fmtDate(other.foundDate, s), other.foundBy,
+        state.beach(other.beachId)?.name, distanceLabel(hit.distanceM), fmtFoundDate(other, s), other.foundBy,
     )
     return "$reason\n${which.joinToString(" · ")}"
 }
@@ -475,12 +475,17 @@ internal fun timelineBody(u: NestUpdate, n: Nest, s: AppStrings): String = when 
 }
 
 @Composable
-private fun TimelineRow(u: NestUpdate, body: String, s: AppStrings, onOpenMember: (String) -> Unit) {
+private fun TimelineRow(u: NestUpdate, n: Nest, s: AppStrings, onOpenMember: (String) -> Unit) {
     val c = caretta
+    val body = timelineBody(u, n, s)
     val dot = dotColor(u)
     val isComment = u.kind == UpdateKind.COMMENT
-    val dateStr = u.obsDate?.let { fmtDate(it, s) }
-        ?: if (u.dateLabel.isBlank() || u.dateLabel == "Today") s.today else u.dateLabel
+    val dateStr = when {
+        u.obsDate != null -> fmtDate(u.obsDate, s)
+        u.kind == UpdateKind.FOUND && !n.foundDateKnown -> s.foundDateUnknown
+        u.dateLabel.isBlank() || u.dateLabel == "Today" -> s.today
+        else -> u.dateLabel
+    }
     val metaRest = " · $dateStr${conditionSuffix(u, s)}"
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -542,8 +547,12 @@ private fun conditionSuffix(u: NestUpdate, s: AppStrings): String = when (u.cond
 
 internal fun fmtDate(d: LocalDate, s: AppStrings): String = "${s.months[d.month.ordinal]} ${d.dayOfMonth}"
 
+internal fun fmtFoundDate(n: Nest, s: AppStrings): String =
+    if (n.foundDateKnown) fmtDate(n.foundDate, s) else s.foundDateUnknown
+
 private fun hatchWindowLabel(n: Nest, s: AppStrings): String {
     if (n.incubationDaysEst <= 0) return "—"
+    if (!n.foundDateKnown) return "~${n.incubationDaysEst}d · ${s.foundDateUnknown}"
     val start = n.foundDate.plus(DatePeriod(days = (n.incubationDaysEst - 3).coerceAtLeast(0)))
     val end = n.foundDate.plus(DatePeriod(days = n.incubationDaysEst + 4))
     return "~${n.incubationDaysEst}d · ${fmtDate(start, s)}–${fmtDate(end, s)}"

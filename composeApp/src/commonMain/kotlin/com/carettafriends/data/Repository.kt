@@ -677,8 +677,9 @@ class CarettaRepository internal constructor(
         locationSource: LocationSource,
         visibility: Visibility,
         photoPath: String? = null,
-        /** Back-date for a nest found earlier but photographed for the first time now (null = today). */
-        foundDate: LocalDate? = null,
+        /** Back-date for a nest found earlier but photographed for the first time now. Null: not known,
+         *  see [Nest.foundDateKnown]. */
+        foundDate: LocalDate? = today(),
         /** Optional note/description the volunteer adds at first sighting → first comment on the nest. */
         note: String = "",
         /** Identity of the source image, for duplicate detection (see [PendingPhoto.hash]). */
@@ -705,6 +706,7 @@ class CarettaRepository internal constructor(
             confidence = if (confirmed) NestConfidence.CONFIRMED else NestConfidence.UNCONFIRMED,
             visibility = visibility,
             foundDate = found,
+            foundDateKnown = foundDate != null,
             clutchSizeEst = clutchSizeEst,
             protection = protection,
             exposure = exposure,
@@ -881,7 +883,7 @@ class CarettaRepository internal constructor(
      *  but the photo only arrived now. Clamped to [today-[MAX_BACKDATE_DAYS], today] to block bogus far-past dates. */
     suspend fun setFoundDate(nestId: String, date: LocalDate): SaveOutcome {
         val clamped = date.coerceIn(today().minus(DatePeriod(days = MAX_BACKDATE_DAYS)), today())
-        return commitNest(nestId) { it.copy(foundDate = clamped) }
+        return commitNest(nestId) { it.copy(foundDate = clamped, foundDateKnown = true) }
     }
 
     suspend fun setStatus(nestId: String, status: NestStatus, comment: String = ""): SaveOutcome {

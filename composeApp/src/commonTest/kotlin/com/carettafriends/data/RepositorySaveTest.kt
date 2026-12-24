@@ -2,7 +2,9 @@ package com.carettafriends.data
 
 import com.carettafriends.content.appStrings
 import com.carettafriends.domain.Excavation
+import com.carettafriends.domain.LocationSource
 import com.carettafriends.domain.MarkerType
+import com.carettafriends.domain.NestConfidence
 import com.carettafriends.domain.NestStatus
 import com.carettafriends.domain.UpdateKind
 import com.carettafriends.domain.ViolationKind
@@ -106,6 +108,23 @@ class RepositorySaveTest {
         phone.disk.afterRename = {}
         phone.disk.full = false
         eventually("the change made meanwhile is saved too") { phone.stateOnDisk() == repo.state.value }
+    }
+
+    /** The photo didn't say when or where. That is saved as it is, and can be corrected later. */
+    @Test
+    fun a_find_of_unknown_date_and_place_is_saved_as_such() = runBlocking<Unit> {
+        phone.install(installedState())
+        val repo = phone.launch()
+        val id = assertNotNull(repo.recordCrawl(phone.dir / "nest_1.jpg", foundDate = null))
+        val stored = assertNotNull(phone.stateOnDisk()?.nest(id))
+        assertEquals(false, stored.foundDateKnown)
+        assertEquals(NestConfidence.UNCONFIRMED, stored.confidence)
+        assertEquals(LocationSource.NONE, stored.locationSource)
+
+        val yesterday = today().minus(DatePeriod(days = 1))
+        assertEquals(SaveOutcome.SAVED, repo.setFoundDate(id, yesterday))
+        val corrected = assertNotNull(phone.stateOnDisk()?.nest(id))
+        assertEquals(yesterday to true, corrected.foundDate to corrected.foundDateKnown)
     }
 
     /** The observation, the excavation, the status and the found date, each on a full phone and again

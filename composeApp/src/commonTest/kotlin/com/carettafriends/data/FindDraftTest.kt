@@ -40,6 +40,19 @@ class FindDraftTest {
         assertEquals("home", third.beach.id, "the beach of a photo that is gone was kept")
     }
 
+    /** Neither the phone's position nor today: whoever reads the record would take it for the photo's. */
+    @Test
+    fun a_photo_that_does_not_say_leaves_place_and_date_unknown() {
+        val silent = newFindDraft(null, state).withPhoto(PendingPhoto("/chat.jpg", null, null), state)
+        assertEquals(null, silent.photo?.fix)
+        assertEquals(null, silent.foundDate)
+        val old = fromGallery.copy(takenMillis = today().minus(DatePeriod(days = MAX_BACKDATE_DAYS + 20)).millis())
+        assertEquals(null, silent.withPhoto(old, state).foundDate, "last season's photo passes for a new find")
+
+        assertEquals(today(), silent.withDate(today()).foundDate, "the volunteer may know")
+        assertEquals(today(), newFindDraft(null, state).foundDate, "a find without a photo is made now")
+    }
+
     @Test
     fun what_the_volunteer_chose_by_hand_survives_another_photo() {
         val chosen = newFindDraft(fromGallery, state).withBeach(home).withDate(today()).withPhoto(fromGallery, state)

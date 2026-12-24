@@ -265,6 +265,9 @@ data class Nest(
     val confidence: NestConfidence = NestConfidence.UNCONFIRMED,
     val visibility: Visibility = Visibility.PUBLIC,
     val foundDate: LocalDate,
+    /** False: nobody knows when it was found, and [foundDate] is only the day it was recorded, so the
+     *  nest is at least that old. Versions up to 1.0.7 don't know this field and show that day. */
+    val foundDateKnown: Boolean = true,
     val clutchSizeEst: Int? = null,
     val protection: ProtectionLevel = ProtectionLevel.NONE,
     val exposure: SunExposure? = null,

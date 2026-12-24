@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeout
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okio.FileSystem
@@ -108,7 +109,10 @@ internal fun crawl(id: String, code: String, owner: String? = "someone-else"): N
     foundDate = today(), status = NestStatus.FALSE_CRAWL, foundByUserId = owner,
 )
 
-internal suspend fun CarettaRepository.recordCrawl(photo: Path? = null): String? = addNest(
+internal suspend fun CarettaRepository.recordCrawl(
+    photo: Path? = null,
+    foundDate: LocalDate? = today(),
+): String? = addNest(
     point = TEST_POINT,
     beachId = "osm-1",
     isNest = false,
@@ -119,6 +123,7 @@ internal suspend fun CarettaRepository.recordCrawl(photo: Path? = null): String?
     photoPath = photo?.toString(),
     locationSource = LocationSource.NONE,
     visibility = Visibility.PUBLIC,
+    foundDate = foundDate,
 )
 
 internal suspend fun eventually(what: String, check: suspend () -> Boolean) = try {

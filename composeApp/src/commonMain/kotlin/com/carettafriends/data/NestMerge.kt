@@ -43,8 +43,10 @@ internal fun mergeNest(base: Nest?, local: Nest, remote: Nest): Nest {
     }
     // Filled in by the app itself, one reading a day: the longer series is the better one.
     val weather = maxOf(remote, local, compareBy({ it.lastTempDay }, { it.temps.size }))
+    val (foundDate, foundDateKnown) = pick { it.foundDate to it.foundDateKnown }
     return remote.copy(
-        foundDate = pick { it.foundDate },
+        foundDate = foundDate,
+        foundDateKnown = foundDateKnown,
         status = if (local.status in LIFECYCLE && remote.status in LIFECYCLE) {
             maxOf(local.status, remote.status, compareBy { LIFECYCLE.indexOf(it) })
         } else {
@@ -94,7 +96,10 @@ internal fun AppState.withServerNests(remote: List<Nest>, gone: Set<String>): Ap
         // correction, and that may go back.
         val corrected = !waits && local?.updatedAtMillis == r.updatedAtMillis
         byId[r.id] = if (corrected) {
-            merged.copy(status = r.status, excavation = r.excavation, foundDate = r.foundDate)
+            merged.copy(
+                status = r.status, excavation = r.excavation,
+                foundDate = r.foundDate, foundDateKnown = r.foundDateKnown,
+            )
         } else {
             merged
         }

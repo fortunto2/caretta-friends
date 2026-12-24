@@ -5,7 +5,7 @@
 //  Presented from the native SwiftUI shell when the user taps "+".
 //  Flow: live preview / recent-photos strip / full gallery -> capture or pick
 //        -> burn overlay (author + date) + write EXIF/GPS metadata into the LOCAL file
-//        -> onDone(imagePath, lat, lng).
+//        -> onDone(imagePath, lat, lng, taken, sourceId).
 //
 //  Frameworks: SwiftUI, AVFoundation, Photos, PhotosUI, CoreLocation,
 //              ImageIO, UniformTypeIdentifiers, UIKit (all system, no deps).
@@ -26,11 +26,11 @@ import ComposeApp
 
 // MARK: - Public entry point
 
-/// Full-screen native camera. Hand the result back via `onDone(imagePath, lat, lng, sourceId)`.
+/// Full-screen native camera. Hand the result back via `onDone(imagePath, lat, lng, taken, sourceId)`.
 /// `imagePath` is an absolute file path (JPEG in the app's Documents dir) with the
 /// overlay burned in AND GPS/timestamp written into EXIF — that EXIF stays on this phone, since
-/// uploads are stripped of metadata (`stripImageMetadata`). `lat`/`lng` are nil when
-/// no location was available.
+/// uploads are stripped of metadata (`stripImageMetadata`). `lat`/`lng` and `taken` are nil when
+/// nobody knows where or when the picture was taken: see `PhotoOrigin`.
 ///
 /// `sourceId` is the Photos asset the image came from, or nil for a live capture. The app uses it
 /// to notice the same photo being imported twice — the file can't serve for that, since every
@@ -38,7 +38,7 @@ import ComposeApp
 struct CameraCaptureView: View {
 
     let author: String
-    let onDone: (_ imagePath: String, _ lat: Double?, _ lng: Double?, _ sourceId: String?) -> Void
+    let onDone: (_ imagePath: String, _ lat: Double?, _ lng: Double?, _ taken: Date?, _ sourceId: String?) -> Void
     let onCancel: () -> Void
 
     @StateObject private var camera = CameraController()
@@ -73,7 +73,9 @@ struct CameraCaptureView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            camera.onPhoto = { image in process(image, assetLocation: nil, sourceId: nil) }
+            camera.onPhoto = { image in
+                process(image, origin: PhotoOrigin(location: location.current, date: Date()), sourceId: nil)
+            }
             camera.start()
             location.start()
             recents.load()
@@ -168,9 +170,9 @@ struct CameraCaptureView: View {
     // MARK: Result handling
 
     private func pickRecent(_ asset: PHAsset) {
-        recents.fullImage(for: asset) { image, assetLocation in
-            guard let image else { return }
-            process(image, assetLocation: assetLocation, sourceId: asset.localIdentifier)
+        recents.original(of: asset) { data in
+            guard let data, let image = UIImage(data: data) else { return }
+            process(image, origin: PhotoOrigin(imported: data, asset: asset), sourceId: asset.localIdentifier)
         }
     }
 
@@ -181,21 +183,21 @@ struct CameraCaptureView: View {
                 let data = try? await item.loadTransferable(type: Data.self),
                 let image = UIImage(data: data)
             else { return }
-            // No PHAsset here -> use current device location for the burn. The item still
-            // identifies the library asset, which is what the duplicate check needs.
-            await MainActor.run { process(image, assetLocation: nil, sourceId: item.itemIdentifier) }
+            await MainActor.run {
+                process(image, origin: PhotoOrigin(imported: data), sourceId: item.itemIdentifier)
+            }
         }
     }
 
     /// Burn overlay + write metadata off the main thread, then fire `onDone`.
-    private func process(_ image: UIImage, assetLocation: CLLocation?, sourceId: String?) {
+    private func process(_ image: UIImage, origin: PhotoOrigin, sourceId: String?) {
         guard !isProcessing else { return }
         isProcessing = true
         let author = self.author
-        let loc = assetLocation ?? location.current
-        let date = Date()
+        let loc = origin.location
+        let date = origin.date
         DispatchQueue.global(qos: .userInitiated).async {
-            let lines = OverlayFormatter.lines(author: author, date: date, location: loc)
+            let lines = OverlayFormatter.lines(author: author, date: date)
             let burned = ImageMetadataWriter.burn(lines: lines, on: image)
             let url = ImageMetadataWriter.writeJPEG(burned, location: loc, author: author, date: date)
             // Durability: also save the finished photo to the user's Photos, in a "Caretta Friends"
@@ -204,10 +206,40 @@ struct CameraCaptureView: View {
             DispatchQueue.main.async {
                 isProcessing = false
                 if let url {
-                    onDone(url.path, loc?.coordinate.latitude, loc?.coordinate.longitude, sourceId)
+                    onDone(url.path, loc?.coordinate.latitude, loc?.coordinate.longitude, date, sourceId)
                 }
             }
         }
+    }
+}
+
+// MARK: - Where and when
+
+/// What is known about where and when a picture was taken.
+///
+/// For a live shot that is the phone's position and the time now. For an import it is only what the
+/// picture itself says: yesterday's photo of another beach must not become today's nest on this one,
+/// so what is missing stays unknown.
+struct PhotoOrigin {
+    let location: CLLocation?
+    let date: Date?
+
+    init(location: CLLocation?, date: Date?) {
+        self.location = location
+        self.date = date
+    }
+
+    init(imported original: Data, asset: PHAsset? = nil) {
+        let facts = IosEntryKt.photoFacts(original: original)
+        let taken = facts.takenMillis > 0 ? Date(timeIntervalSince1970: Double(facts.takenMillis) / 1000) : nil
+        date = taken
+        // The library may know the place of a photo whose file doesn't. Its date is no help: for a
+        // picture saved from a chat that is the day it was saved.
+        location = facts.hasLocation
+            ? CLLocation(coordinate: CLLocationCoordinate2D(latitude: facts.lat, longitude: facts.lng),
+                         altitude: 0, horizontalAccuracy: -1, verticalAccuracy: -1,
+                         timestamp: taken ?? .distantPast)
+            : asset?.location
     }
 }
 
@@ -418,19 +450,13 @@ final class RecentPhotosProvider: NSObject, ObservableObject {
                                   options: options) { image, _ in completion(image) }
     }
 
-    /// Full-resolution image + the asset's original CLLocation (may be nil).
-    func fullImage(for asset: PHAsset, completion: @escaping (UIImage?, CLLocation?) -> Void) {
+    /// The photo's file as the library has it, with the metadata still in it.
+    func original(of asset: PHAsset, completion: @escaping (Data?) -> Void) {
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
-        options.resizeMode = .exact
         options.isNetworkAccessAllowed = true
-        imageManager.requestImage(for: asset,
-                                  targetSize: PHImageManagerMaximumSize,
-                                  contentMode: .default,
-                                  options: options) { image, info in
-            let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
-            guard !degraded else { return } // ignore the temporary low-res callback
-            completion(image, asset.location)
+        imageManager.requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
+            DispatchQueue.main.async { completion(data) }
         }
     }
 }
@@ -459,17 +485,14 @@ struct RecentThumbnail: View {
 // MARK: - Overlay text formatting
 
 enum OverlayFormatter {
-    /// Author and time only — deliberately NOT the coordinate.
+    /// Author and time (if it is known) only — deliberately NOT the coordinate.
     ///
     /// The nest's position lives on its record, where the app's access rules cover it. Burned into
     /// the pixels it would survive every crop, forward and export: a photo of a protected nesting
     /// beach that carries its own map. The excavation report prints the coordinate from the record
     /// (`excReportCoord`), so the evidence value is kept where it belongs.
-    static func lines(author: String, date: Date, location: CLLocation?) -> [String] {
-        [
-            "Caretta Friends • \(author)",
-            dateFormatter.string(from: date),
-        ]
+    static func lines(author: String, date: Date?) -> [String] {
+        ["Caretta Friends • \(author)"] + (date.map { [dateFormatter.string(from: $0)] } ?? [])
     }
 
     private static let dateFormatter: DateFormatter = {
@@ -529,8 +552,8 @@ enum ImageMetadataWriter {
         }
     }
 
-    /// Encode as JPEG in Documents with EXIF DateTimeOriginal, TIFF Artist, and full GPS dict.
-    static func writeJPEG(_ image: UIImage, location: CLLocation?, author: String, date: Date) -> URL? {
+    /// Encode as JPEG in Documents with TIFF Artist, and EXIF DateTimeOriginal and GPS as far as known.
+    static func writeJPEG(_ image: UIImage, location: CLLocation?, author: String, date: Date?) -> URL? {
         guard let cgImage = image.cgImage else { return nil }
 
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -540,22 +563,22 @@ enum ImageMetadataWriter {
             url as CFURL, UTType.jpeg.identifier as CFString, 1, nil
         ) else { return nil }
 
-        let exifDate = exifFormatter.string(from: date)
-        var properties: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: 0.9,
-            kCGImagePropertyExifDictionary: [
+        var tiff: [CFString: Any] = [
+            kCGImagePropertyTIFFArtist: author,
+            kCGImagePropertyTIFFSoftware: "Caretta Friends"
+        ]
+        var properties: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
+        if let date {
+            let exifDate = exifFormatter.string(from: date)
+            tiff[kCGImagePropertyTIFFDateTime] = exifDate
+            properties[kCGImagePropertyExifDictionary] = [
                 kCGImagePropertyExifDateTimeOriginal: exifDate,
                 kCGImagePropertyExifDateTimeDigitized: exifDate
-            ] as [CFString: Any],
-            kCGImagePropertyTIFFDictionary: [
-                kCGImagePropertyTIFFArtist: author,
-                kCGImagePropertyTIFFDateTime: exifDate,
-                kCGImagePropertyTIFFSoftware: "Caretta Friends"
             ] as [CFString: Any]
-        ]
-
+        }
+        properties[kCGImagePropertyTIFFDictionary] = tiff
         if let location {
-            properties[kCGImagePropertyGPSDictionary] = gpsDictionary(for: location)
+            properties[kCGImagePropertyGPSDictionary] = gpsDictionary(for: location, timed: date != nil)
         }
 
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
@@ -565,16 +588,18 @@ enum ImageMetadataWriter {
 
     // MARK: Helpers
 
-    private static func gpsDictionary(for location: CLLocation) -> [CFString: Any] {
+    private static func gpsDictionary(for location: CLLocation, timed: Bool) -> [CFString: Any] {
         let coord = location.coordinate
         var gps: [CFString: Any] = [
             kCGImagePropertyGPSLatitude: abs(coord.latitude),
             kCGImagePropertyGPSLatitudeRef: coord.latitude >= 0 ? "N" : "S",
             kCGImagePropertyGPSLongitude: abs(coord.longitude),
-            kCGImagePropertyGPSLongitudeRef: coord.longitude >= 0 ? "E" : "W",
-            kCGImagePropertyGPSTimeStamp: gpsTimeFormatter.string(from: location.timestamp),
-            kCGImagePropertyGPSDateStamp: gpsDateFormatter.string(from: location.timestamp)
+            kCGImagePropertyGPSLongitudeRef: coord.longitude >= 0 ? "E" : "W"
         ]
+        if timed {
+            gps[kCGImagePropertyGPSTimeStamp] = gpsTimeFormatter.string(from: location.timestamp)
+            gps[kCGImagePropertyGPSDateStamp] = gpsDateFormatter.string(from: location.timestamp)
+        }
         if location.verticalAccuracy >= 0 {
             gps[kCGImagePropertyGPSAltitude] = abs(location.altitude)
             gps[kCGImagePropertyGPSAltitudeRef] = location.altitude < 0 ? 1 : 0

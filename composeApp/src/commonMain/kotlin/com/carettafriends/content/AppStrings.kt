@@ -101,6 +101,7 @@ class AppStrings(private val m: Map<String, String>, val months: List<String>) {
     val condPredated: String get() = m.getValue("condPredated")
     val condWashed: String get() = m.getValue("condWashed")
     val nestFoundDate: String get() = m.getValue("nestFoundDate")
+    val foundDateUnknown: String get() = m.getValue("foundDateUnknown")
     val backDateHelp: String get() = m.getValue("backDateHelp")
     val today: String get() = m.getValue("today")
     val yesterday: String get() = m.getValue("yesterday")
@@ -310,6 +311,7 @@ class AppStrings(private val m: Map<String, String>, val months: List<String>) {
     val dupSaveAnyway: String get() = m.getValue("dupSaveAnyway")
     val dupSaveSeparate: String get() = m.getValue("dupSaveSeparate")
     val noGpsWarn: String get() = m.getValue("noGpsWarn")
+    val noDateWarn: String get() = m.getValue("noDateWarn")
     val offBeachWarn: String get() = m.getValue("offBeachWarn")
     val offBeachTitle: String get() = m.getValue("offBeachTitle")
     val offBeachBody: String get() = m.getValue("offBeachBody")
@@ -424,6 +426,7 @@ private fun enStrings() = AppStrings(
         "condPredated" to "Predated",
         "condWashed" to "Washed over",
         "nestFoundDate" to "Nest found date",
+        "foundDateUnknown" to "found date unknown",
         "backDateHelp" to "Word-of-mouth it was found earlier but the photo arrived now? Set the real day — up to a month back. The incubation day & hatch forecast recompute automatically.",
         "today" to "today",
         "yesterday" to "yesterday",
@@ -629,6 +632,7 @@ private fun enStrings() = AppStrings(
         "dupSaveAnyway" to "It's a different nest — save it",
         "dupSaveSeparate" to "Save mine as a separate nest",
         "noGpsWarn" to "⚠️ This photo has no location — the nest will sit on the beach centre. Photograph it on site for exact coordinates.",
+        "noDateWarn" to "⚠️ This photo has no date, or one more than a month old. The found date stays unknown; if you know the day, set it under More details.",
         "offBeachWarn" to "⛔ Not on the shore — %s from the sea",
         "offBeachTitle" to "This photo isn't on a beach",
         "offBeachBody" to "Turtles nest on sand, at the water's edge. This photo was taken %s from the sea, so it can't be saved as a nest — record it where the nest is.\n\nIf you are on the shore and the map disagrees, check this spot.",
@@ -740,6 +744,7 @@ private fun ruStrings() = AppStrings(
         "condPredated" to "Хищник",
         "condWashed" to "Смыло",
         "nestFoundDate" to "Дата находки гнезда",
+        "foundDateUnknown" to "дата находки неизвестна",
         "backDateHelp" to "Со слов нашли раньше, а фото дошло сейчас? Поставь реальный день — до месяца назад. День инкубации и прогноз вылупления пересчитаются автоматически.",
         "today" to "сегодня",
         "yesterday" to "вчера",
@@ -945,6 +950,7 @@ private fun ruStrings() = AppStrings(
         "dupSaveAnyway" to "Это другое гнездо — сохранить",
         "dupSaveSeparate" to "Сохранить моё отдельным гнездом",
         "noGpsWarn" to "⚠️ В фото нет координат — гнездо встанет в центре пляжа. Снимите его на месте, чтобы координаты были точными.",
+        "noDateWarn" to "⚠️ У фото нет даты, или ей больше месяца. Дата находки останется неизвестной; если знаете день, укажите его в разделе «Подробнее».",
         "offBeachWarn" to "⛔ Не на берегу — %s до моря",
         "offBeachTitle" to "Фото снято не на пляже",
         "offBeachBody" to "Черепахи откладывают яйца на песке у воды. Это фото снято в %s от моря, поэтому сохранить его как гнездо нельзя — снимите кладку на месте.\n\nЕсли вы на берегу, а карта считает иначе, проверьте это место.",
@@ -1056,6 +1062,7 @@ private fun trStrings() = AppStrings(
         "condPredated" to "Avlanmış",
         "condWashed" to "Su bastı",
         "nestFoundDate" to "Yuva buluş tarihi",
+        "foundDateUnknown" to "buluş tarihi bilinmiyor",
         "backDateHelp" to "Söylentiye göre daha önce bulundu ama fotoğraf şimdi mi geldi? Gerçek günü ayarla — bir aya kadar. İnkübasyon günü ve çıkış tahmini otomatik güncellenir.",
         "today" to "bugün",
         "yesterday" to "dün",
@@ -1261,6 +1268,7 @@ private fun trStrings() = AppStrings(
         "dupSaveAnyway" to "Bu farklı bir yuva — kaydet",
         "dupSaveSeparate" to "Benimkini ayrı yuva olarak kaydet",
         "noGpsWarn" to "⚠️ Fotoğrafta konum yok — yuva plajın merkezine düşecek. Kesin koordinat için yerinde fotoğraflayın.",
+        "noDateWarn" to "⚠️ Fotoğrafta tarih yok ya da bir aydan eski. Buluş tarihi bilinmiyor olarak kalır; günü biliyorsanız Daha fazla bölümünde girin.",
         "offBeachWarn" to "⛔ Kıyıda değil — denize %s",
         "offBeachTitle" to "Bu fotoğraf plajda çekilmemiş",
         "offBeachBody" to "Kaplumbağalar su kenarındaki kuma yuva yapar. Bu fotoğraf denizden %s uzakta çekilmiş, bu yüzden yuva olarak kaydedilemez — yuvayı yerinde fotoğraflayın.\n\nKıyıdaysanız ve harita aksini söylüyorsa, burayı kontrol edin.",

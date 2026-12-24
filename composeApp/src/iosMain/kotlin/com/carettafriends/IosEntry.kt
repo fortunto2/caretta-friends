@@ -12,6 +12,8 @@ import com.carettafriends.domain.GeoPoint
 import com.carettafriends.domain.PendingPhoto
 import com.carettafriends.domain.nearestBeach
 import com.carettafriends.ui.components.EmptyHint
+import com.carettafriends.ui.exifLocation
+import com.carettafriends.ui.exifMillis
 import com.carettafriends.ui.screens.AddNestScreen
 import com.carettafriends.ui.screens.BeachDetailScreen
 import com.carettafriends.ui.screens.BeachesScreen
@@ -27,6 +29,8 @@ import com.carettafriends.ui.screens.StatsScreen
 import com.carettafriends.ui.theme.CarettaTheme
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import platform.CoreImage.CIImage
+import platform.Foundation.NSData
 import platform.Foundation.NSNotificationCenter
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIViewController
@@ -58,7 +62,7 @@ private fun shortDate(d: kotlinx.datetime.LocalDate): String =
 fun mapPoints(): List<IosMapPoint> {
     val s = SharedRepo.repo.state.value
     return s.nests.map {
-        IosMapPoint(it.id, it.point.lat, it.point.lng, it.code, com.carettafriends.data.nestMapPhase(it), shortDate(it.foundDate))
+        IosMapPoint(it.id, it.point.lat, it.point.lng, it.code, com.carettafriends.data.nestMapPhase(it), if (it.foundDateKnown) shortDate(it.foundDate) else "")
     }
 }
 
@@ -195,18 +199,30 @@ fun publishPatrol(id: String, onDone: (Boolean) -> Unit) {
     MainScope().launch { onDone(SharedRepo.repo.publishPatrol(id) == SaveOutcome.SAVED) }
 }
 
+/** What an imported photo says about itself. Nothing is made up: [takenMillis] is 0 if it has no date. */
+data class IosPhotoFacts(val hasLocation: Boolean, val lat: Double, val lng: Double, val takenMillis: Long)
+
+/** Read them from the file as it is in the photo library, before the camera screen re-encodes it. */
+fun photoFacts(original: NSData): IosPhotoFacts {
+    val image = CIImage.imageWithData(original)
+    val at = image?.let { exifLocation(it) }
+    return IosPhotoFacts(at != null, at?.first ?: 0.0, at?.second ?: 0.0, image?.let { exifMillis(it) } ?: 0L)
+}
+
 /** Called from Swift after the native camera captures/picks a photo (with optional GPS).
+ *  [takenMillis] is 0 when nobody knows when it was taken.
  *  [sourceId] identifies the ORIGINAL image the volunteer chose (the Photos asset id) — the file
  *  itself can't be used: the camera screen re-encodes every import with a burned-in overlay, so the
  *  same photo would produce different bytes and slip past the duplicate check. Empty for a live
  *  capture, which is new by definition. */
-fun setPendingPhoto(path: String, lat: Double, lng: Double, hasLocation: Boolean, sourceId: String) {
+fun setPendingPhoto(path: String, lat: Double, lng: Double, hasLocation: Boolean, takenMillis: Long, sourceId: String) {
     SharedRepo.repo.setPendingPhoto(
         PendingPhoto(
             path = path,
             lat = if (hasLocation) lat else null,
             lng = if (hasLocation) lng else null,
             hash = sourceId.takeIf { it.isNotBlank() }?.let { "asset:$it" },
+            takenMillis = takenMillis.takeIf { it > 0 },
         ),
     )
 }

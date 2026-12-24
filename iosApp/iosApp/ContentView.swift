@@ -468,13 +468,14 @@ struct MapTab: View {
         .fullScreenCover(isPresented: $showCamera) {
             CameraCaptureView(
                 author: "You",
-                onDone: { imagePath, lat, lng, sourceId in
+                onDone: { imagePath, lat, lng, taken, sourceId in
                     showCamera = false
                     IosEntryKt.setPendingPhoto(
                         path: imagePath,
                         lat: lat ?? 0,
                         lng: lng ?? 0,
                         hasLocation: lat != nil && lng != nil,
+                        takenMillis: taken.map { Int64($0.timeIntervalSince1970 * 1000) } ?? 0,
                         sourceId: sourceId ?? ""
                     )
                     // Opened from a form that is still on the stack → it takes the photo itself.
