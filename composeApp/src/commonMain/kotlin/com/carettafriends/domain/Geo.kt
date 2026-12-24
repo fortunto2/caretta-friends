@@ -6,6 +6,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.round
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -19,6 +20,18 @@ fun distanceMeters(a: GeoPoint, b: GeoPoint): Double {
     val h = sin(dLat / 2).pow(2) + cos(la1) * cos(la2) * sin(dLng / 2).pow(2)
     return 2 * r * asin(min(1.0, sqrt(h)))
 }
+
+/**
+ * What an outside service may know of a place: the middle of a cell about 10 km across.
+ *
+ * A nest's exact position is what poachers need, and weather, air and map services don't: they get this,
+ * for every nest, private or not. Whatever has to be exact is worked out on the phone.
+ */
+fun coarse(point: GeoPoint): GeoPoint = GeoPoint(round(point.lat * 10) / 10, round(point.lng * 10) / 10)
+
+/** No point is further than this from its [coarse] one. Sent with it, the real distance would give the
+ *  point away; this is the same for all. */
+const val COARSE_ERROR_M = 7_900
 
 /** Nearest beach to a point + its distance in metres, or null if there are no beaches. */
 fun nearestBeach(point: GeoPoint, beaches: List<Beach>): Pair<Beach, Double>? =

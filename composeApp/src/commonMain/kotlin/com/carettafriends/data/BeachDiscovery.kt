@@ -1,8 +1,13 @@
 package com.carettafriends.data
 
 import com.carettafriends.domain.Beach
+import com.carettafriends.domain.COARSE_ERROR_M
 import com.carettafriends.domain.GeoPoint
 import com.carettafriends.domain.ProtectedArea
+import com.carettafriends.domain.coarse
+import com.carettafriends.domain.distanceMeters
+import com.carettafriends.domain.metersToRing
+import com.carettafriends.domain.metersToShore
 import com.carettafriends.domain.protectedAreaFor
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
@@ -19,25 +24,33 @@ import kotlinx.serialization.json.Json
  * Auto-discovers beaches near a point from OpenStreetMap (Overpass API `natural=beach`), so beaches
  * appear AUTOMATICALLY for any coastal city — no hand-entered per-city lists. Offline-first: called
  * best-effort when online; results are merged into (and cached by) the app state.
+ *
+ * The point may be a nest, so the service is asked about the [coarse] place, in a circle wide enough to
+ * hold the one that was meant; what lies outside that one is dropped here.
  */
-class BeachDiscovery {
-    private val json = Json { ignoreUnknownKeys = true }
-    private val http = HttpClient {
+class BeachDiscovery(
+    private val http: HttpClient = HttpClient {
         // Overpass computes server-side and can take 15-25s → generous socket read timeout.
         install(HttpTimeout) {
             requestTimeoutMillis = 40_000
             connectTimeoutMillis = 12_000
             socketTimeoutMillis = 35_000
         }
-    }
+    },
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private fun around(point: GeoPoint, radiusM: Int): String =
+        coarse(point).let { "(around:${radiusM + COARSE_ERROR_M},${it.lat},${it.lng})" }
 
     /** Named beaches within [radiusM] of (lat,lng), as [Beach] rows tied to [communityId].
      *  Each carries its OSM sand POLYGON (`out geom`) so the map highlights the real beach outline
      *  instead of a point pin (whose centroid can land inland). */
     suspend fun nearby(lat: Double, lng: Double, radiusM: Int, communityId: String, areas: List<ProtectedArea>): List<Beach> {
+        val here = GeoPoint(lat, lng)
         // nwr = node+way+relation (some beaches, e.g. Koru, are relations). `out geom` returns the
         // full geometry (way node coords / relation members). POST raw QL + manual parse.
-        val query = "[out:json][timeout:25];nwr[\"natural\"=\"beach\"](around:$radiusM,$lat,$lng);out geom tags;"
+        val query = "[out:json][timeout:25];nwr[\"natural\"=\"beach\"]${around(here, radiusM)};out geom tags;"
         val body = http.post("https://overpass-api.de/api/interpreter") {
             header("User-Agent", "CarettaFriends/1.0 (sea-turtle nest monitoring)")
             contentType(ContentType.Text.Plain)
@@ -55,6 +68,7 @@ class BeachDiscovery {
                 el.lat != null && el.lon != null -> GeoPoint(el.lat, el.lon)
                 else -> return@mapNotNull null
             }
+            if (minOf(distanceMeters(here, center), metersToRing(here, ring)) > radiusM) return@mapNotNull null
             Beach(
                 id = "osm-${el.type}-${el.id}",   // stable across refetches → idempotent upsert
                 communityId = communityId,
@@ -80,7 +94,8 @@ class BeachDiscovery {
      * check runs offline on a dark beach with no signal.
      */
     suspend fun coastlineNear(lat: Double, lng: Double, radiusM: Int): List<List<GeoPoint>> {
-        val query = "[out:json][timeout:25];way[\"natural\"=\"coastline\"](around:$radiusM,$lat,$lng);out geom;"
+        val here = GeoPoint(lat, lng)
+        val query = "[out:json][timeout:25];way[\"natural\"=\"coastline\"]${around(here, radiusM)};out geom;"
         val body = http.post("https://overpass-api.de/api/interpreter") {
             header("User-Agent", "CarettaFriends/1.0 (sea-turtle nest monitoring)")
             contentType(ContentType.Text.Plain)
@@ -88,7 +103,7 @@ class BeachDiscovery {
         }.bodyAsText()
         return json.decodeFromString<OverpassResp>(body).elements
             .map { el -> el.geometry.map { GeoPoint(it.lat, it.lon) } }
-            .filter { it.size >= 2 }
+            .filter { line -> metersToShore(here, listOf(line)).let { it != null && it <= radiusM } }
     }
 }
 
