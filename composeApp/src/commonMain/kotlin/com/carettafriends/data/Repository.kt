@@ -31,12 +31,14 @@ import com.carettafriends.domain.Profile
 import com.carettafriends.domain.ProtectionLevel
 import com.carettafriends.domain.SimpleMarker
 import com.carettafriends.domain.SunExposure
+import com.carettafriends.domain.Unsent
 import com.carettafriends.domain.UpdateKind
 import com.carettafriends.domain.Visibility
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +49,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -54,7 +57,6 @@ import kotlinx.datetime.Clock
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.Instant
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.daysUntil
@@ -177,33 +179,12 @@ internal fun nextNestCode(nests: List<Nest>, prefix: String = "GZP"): String {
 // Bumped to v2 to drop the old demo-seeded local state (pre-launch, no real data yet) → clean start.
 internal const val STATE_FILE = "caretta_state_v2.json"
 
-/**
- * Give every timeline entry a real timestamp.
- *
- * Entries written before 2026-08 got `createdEpochMillis = 0`: the activity feed sorts on it and
- * filters time ranges by it, so a nest you had just logged sank below everything else and vanished
- * entirely under Today/Week/Month. Backfill from the date the entry actually refers to (its
- * back-date, else the nest's found date) at midday, spaced a second apart to keep their order.
- */
-private fun repairTimestamps(nests: List<Nest>): List<Nest> = nests.map { n ->
-    if (n.updates.none { it.createdEpochMillis <= 0L }) return@map n
-    n.copy(
-        updates = n.updates.mapIndexed { i, u ->
-            if (u.createdEpochMillis > 0L) u
-            else u.copy(
-                createdEpochMillis = (u.obsDate ?: n.foundDate)
-                    .atStartOfDayIn(TimeZone.currentSystemDefault())
-                    .toEpochMilliseconds() + 12 * 3600 * 1000L + i * 1000L,
-            )
-        },
-    )
-}
-
 private fun loadOrSeed(json: Json, store: FileStore): AppState {
     val loaded = store.readLatest(STATE_FILE) { json.decodeFromString<AppState>(it) }
     // Community is static reference data → always refresh from seed so field additions (description,
     // email, phone, kind…) reach existing installs without wiping the user's local nests/patrols.
     val state = (loaded ?: seedState()).copy(community = seedCommunity())
+        .let { if (it.unsent == null) it.copy(unsent = everythingOurs(it)) else it }
         .let { it.copy(nests = repairTimestamps(it.nests)) }
         // Installs made before guardian names still carry the shared placeholder — give them one
         // now so their next find is signed by someone rather than by "Volunteer".
@@ -223,6 +204,14 @@ private fun loadOrSeed(json: Json, store: FileStore): AppState {
     return state.copy(profile = state.profile.copy(language = systemLanguage()))
 }
 
+/** For a state whose version kept no track of what was sent: all of it that may be ours. The first
+ *  sync takes off what the server already has. */
+private fun everythingOurs(s: AppState) = Unsent(
+    nests = s.nests.filter { it.foundByUserId == null || it.foundByUserId in s.myUserIds }.associate { it.id to null },
+    markers = s.markers.map { it.id }.toSet(),
+    patrols = s.patrols.filter { it.published }.map { it.id }.toSet(),
+)
+
 /** How a save the volunteer is waiting on ended. Only [SAVED] may close the form. */
 enum class SaveOutcome {
     SAVED,
@@ -237,6 +226,14 @@ enum class SaveOutcome {
 /** How long to wait before trying a failed background save again. */
 private const val SAVE_RETRY_MS = 5_000L
 
+/** The pause before asking the network again, doubled up to the maximum: soon enough for somebody
+ *  walking back into coverage, rare enough for a phone that spends the day on a beach without any. */
+private const val NETWORK_RETRY_MS = 30_000L
+private const val NETWORK_RETRY_MAX_MS = 10 * 60_000L
+
+/** An app opened again after this long asks what the others have recorded meanwhile. */
+private const val PULL_AGAIN_MS = 5 * 60_000L
+
 /** The parameters exist so a test can run this against its own directory and without a network. */
 class CarettaRepository internal constructor(
     private val store: FileStore = LocalStore,
@@ -244,6 +241,7 @@ class CarettaRepository internal constructor(
     private val cloud: CloudBackend = SupabaseCloud(auth),
     private val photos: PhotoStorage = R2PhotoStorage(auth),
     private val airQuality: AirQualityService? = AirQualityService(),
+    private val networkRetryMs: Long = NETWORK_RETRY_MS,
     private val track: (String, Map<String, String>) -> Unit = { name, props -> Analytics.track(name, props) },
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -262,6 +260,16 @@ class CarettaRepository internal constructor(
 
     /** The state the file holds now, to skip writing it twice. Guarded by [saveLock]. */
     private var saved: AppState? = null
+
+    private val sync = CloudSync(_state, auth, cloud)
+    private val recordsWaiting = Channel<Unit>(Channel.CONFLATED)
+    private val photosWaiting = Channel<Unit>(Channel.CONFLATED)
+    private val pullWanted = Channel<Unit>(Channel.CONFLATED)
+    private var pulledAt = 0L
+    private var communitySent = false
+
+    /** Photos storage won't take. Not sent again until the app restarts: they are megabytes each. */
+    private val refusedPhotos = mutableSetOf<String>()
 
     init {
         // Photos are drawn from list rows that have no repository in hand — hand the resolver its
@@ -282,11 +290,32 @@ class CarettaRepository internal constructor(
         }
         // Pull current air quality for the beach area (Sensor.Community) — supplementary dust layer.
         scope.launch { refreshAir() }
-        // Best-effort cloud sync (no-op when offline).
-        scope.launch { syncOnStart() }
+        // Three things go on by themselves, each until it is done: records up, their photos after
+        // them (a slow upload must not hold back the next record), everybody's records down.
+        keepTrying(recordsWaiting) { sync.send() }
+        keepTrying(photosWaiting) { uploadPendingPhotos() }
+        keepTrying(pullWanted) { refreshFromCloud() }
         // Two counts, and no more: how many people opened the app, and how many nests got
         // recorded. Anonymous and install-scoped — see Analytics.
         track("app_launched", emptyMap())
+    }
+
+    /** Run [work] now and after every signal on [wake], and in between on a growing pause for as long
+     *  as it answers false or fails. */
+    private fun keepTrying(wake: Channel<Unit>, work: suspend () -> Boolean) = scope.launch {
+        var pause = networkRetryMs
+        while (true) {
+            val done = runCatching { work() }.getOrDefault(false)
+            val woken = if (done) wake.receive() else withTimeoutOrNull(pause) { wake.receive() }
+            pause = if (woken != null) networkRetryMs else (pause * 2).coerceAtMost(NETWORK_RETRY_MAX_MS)
+        }
+    }
+
+    /** The app is on screen again. The likeliest moment for the signal to be back. */
+    fun onForeground() {
+        recordsWaiting.trySend(Unit)
+        photosWaiting.trySend(Unit)
+        if (nowMillis() - pulledAt > PULL_AGAIN_MS) pullWanted.trySend(Unit)
     }
 
     private fun write(s: AppState): Boolean =
@@ -317,7 +346,7 @@ class CarettaRepository internal constructor(
         transform: (Nest) -> Nest,
     ): SaveOutcome =
         commit({ s -> s.nest(nestId)?.let { s.withNest(nestId, transform) } }) {
-            _state.value.nest(nestId)?.let { syncNest(it) }
+            recordsWaiting.trySend(Unit)
             onSaved()
         }
 
@@ -362,14 +391,14 @@ class CarettaRepository internal constructor(
         }
     }
 
-    private suspend fun syncOnStart() {
+    /** Everything that comes from the network. True once the shared records have been merged in. */
+    private suspend fun refreshFromCloud(): Boolean {
         // Anonymous sign-in on first run → stable owner_id + RLS-scoped, attributable writes.
         auth.ensureSession()
         val signedInAs = auth.currentEmail()
         _state.update { it.copy(accountEmail = signedInAs) }
         rememberMe()
         val cid = _state.value.community.id
-        val owner = auth.currentUserId()
         // Purge any stale/ghost beaches left in the local cache before we push them back to the cloud.
         _state.update { it.copy(beaches = normalizeBeaches(it.beaches, cid)) }
         // Auto-discover nearby beaches from OpenStreetMap so they appear automatically for any coastal
@@ -396,72 +425,44 @@ class CarettaRepository internal constructor(
                 .getOrDefault(emptyList())
             if (coast.isNotEmpty()) _state.update { it.copy(shoreline = coast) }
         }
-        // Push local changes first (nothing made offline is lost), then pull & merge the truth.
-        val local = _state.value
-        // Parents FIRST so child FKs are always satisfiable server-side (FK-safe offline sync).
-        runCatching { cloud.pushCommunity(local.community) }
-        local.beaches.forEach { runCatching { cloud.pushBeach(it) } }
-        // Then the aggregate roots — only the ones that are OURS. The local cache also holds every
-        // nest synced down from other volunteers; re-pushing those stamped our uid on them (RLS
-        // rejects it, so it was wasted traffic on every launch rather than a data loss).
-        local.nests
-            .filter { it.foundByUserId == null || it.foundByUserId in local.myUserIds }
-            .forEach { runCatching { cloud.pushNest(it, cid, owner) } }
-        local.markers.forEach { runCatching { cloud.pushMarker(it, owner) } }
-        // Only PUBLISHED patrols sync — unpublished walks stay on-device (no live-location sharing).
-        local.patrols.filter { it.published }.forEach { runCatching { cloud.pushPatrol(it, owner) } }
-        // Pull merged truth. New beaches propagate; nests merge by LWW (scalars) + timeline union.
-        runCatching {
-            val remoteBeaches = cloud.pullBeaches()
-            val remoteNests = cloud.pullNests()
-            val remoteMarkers = cloud.pullMarkers()
-            // A record an admin retired has to leave this phone too. The merge is a union, so
-            // without the tombstones a nest deleted in the cloud would live on every device that
-            // had already synced it — which is how a cleared map stayed dirty for the volunteers
-            // who actually use it.
-            val goneNests = runCatching { cloud.pullDeletedIds("nests") }.getOrDefault(emptySet())
-            val goneMarkers = runCatching { cloud.pullDeletedIds("markers") }.getOrDefault(emptySet())
-            val gonePatrols = runCatching { cloud.pullDeletedIds("patrols") }.getOrDefault(emptySet())
-            _state.update { s ->
-                s.copy(
-                    // Normalize again: the cloud may still hold ghosts we can't delete via RLS, so keep them
-                    // off the map here (remote-wins merge would otherwise reintroduce them).
-                    beaches = normalizeBeaches(mergeById(s.beaches, remoteBeaches) { it.id }, cid),
-                    nests = repairTimestamps(mergeNests(s.nests, remoteNests)).filterNot { it.id in goneNests },
-                    markers = mergeById(s.markers, remoteMarkers) { it.id }.filterNot { it.id in goneMarkers },
-                    patrols = s.patrols.filterNot { it.id in gonePatrols },
-                )
-            }
-        }
-        // Any photo of ours still only on this phone goes up now (capture works offline; the upload
-        // waits for signal). Runs after the merge so nests pulled in this cycle are included.
-        runCatching { uploadPendingPhotos() }
+        if (!communitySent) communitySent = runCatching { cloud.pushCommunity(_state.value.community) }.isSuccess
+        val pulled = runCatching { sync.pull() }.isSuccess
+        if (pulled) pulledAt = nowMillis()
         // Once-a-day TSP temperature accrual for incubating nests (best-effort, after the merge).
         runCatching { refreshNestTemps() }
+        return pulled
     }
 
     /**
      * Push the photo files of our own nests that haven't reached storage yet.
      *
      * Offline-first: a volunteer photographs a nest with no signal, the record is saved immediately
-     * and the image follows on the next sync. Only OUR photos — storage refuses writes outside our
-     * own uid prefix anyway (0007_photo_storage.sql).
+     * and the image follows when there is signal. Only for nests whose record can say where the file
+     * is ([AppState.canEdit]). False if some of it should be tried again later.
      */
-    private val uploadLock = Mutex()
-
-    private suspend fun uploadPendingPhotos() = uploadLock.withLock {
-        val owner = myUserId() ?: return@withLock
+    private suspend fun uploadPendingPhotos(): Boolean {
+        val owner = myUserId()
         val s = _state.value
-        for (nest in s.nests.filter { s.isMine(it) }) {
+        var done = true
+        for (nest in s.nests.filter { s.canEdit(it) }) {
             for (photo in nest.photos) {
-                if (photo.remotePath != null) continue
+                if (photo.remotePath != null || photo.id in refusedPhotos) continue
                 val local = photo.localUri?.takeIf { LocalStore.existsAbs(it) } ?: continue
                 val bytes = LocalStore.readBytesAbs(local) ?: continue
+                if (owner == null) return false     // not signed in yet
                 // The coordinate belongs on the nest record, not inside the file: a photo that
                 // leaves the phone should not carry its own map to a protected nesting beach.
                 val shareable = stripImageMetadata(bytes)
-                val stored = runCatching { photos.upload("$owner/${nest.id}/${photo.id}.jpg", shareable) }
-                    .getOrNull() ?: continue
+                val stored = try {
+                    photos.upload("$owner/${nest.id}/${photo.id}.jpg", shareable)
+                } catch (e: Exception) {
+                    done = false
+                    continue
+                }
+                if (stored == null) {
+                    refusedPhotos += photo.id
+                    continue
+                }
                 update(nest.id) { n ->
                     n.copy(
                         photos = n.photos.map { if (it.id == photo.id) it.copy(remotePath = stored) else it },
@@ -472,11 +473,8 @@ class CarettaRepository internal constructor(
                 }
             }
         }
+        return done
     }
-
-    /** Union by id; remote wins on conflict — safe for append-only entities (beaches, markers). */
-    private fun <T> mergeById(local: List<T>, remote: List<T>, id: (T) -> String): List<T> =
-        (local.associateBy(id) + remote.associateBy(id)).values.toList()
 
     /**
      * Ask OpenStreetMap for the beaches around a point and fold them into the state.
@@ -507,52 +505,16 @@ class CarettaRepository internal constructor(
         return (metersFromNestingGround(point, s.beaches, s.shoreline) ?: 0.0) <= 0.0
     }
 
-    /** Remove stale/ghost beaches and reconcile seed beaches to their canonical coordinates.
-     *  Keep a beach only if it's a current seed beach OR an OSM beach WITH a polygon outline. This
-     *  drops the leftovers the old append-only merge kept forever: earlier point-only seed dups
-     *  (old inland "bidibidi", "selinus") and centroid-less OSM relation duplicates (e.g. a "Koru
-     *  Plaj" relation shadowing the real "Koru Plajı" way). Runs on start and after every pull so
-     *  neither the local cache nor the cloud can reintroduce a ghost. */
-    private fun normalizeBeaches(beaches: List<Beach>, communityId: String): List<Beach> {
-        val seeds = seedBeaches(communityId).associateBy { it.id }
-        return beaches
-            .filter { it.id in seeds.keys || (it.id.startsWith("osm-") && it.polygon.isNotEmpty()) }
-            .map { seeds[it.id] ?: it }          // reconcile seed beaches to canonical coord/protected
-            .distinctBy { it.id }
-    }
-
-    /** Nest merge: scalars last-write-wins by updatedAtMillis, timeline UNIONed by update id.
-     *  This is the fix for the old "remote clobbers local" bug — two volunteers adding observations
-     *  offline to the same nest no longer lose each other's entries. */
-    private fun mergeNests(local: List<Nest>, remote: List<Nest>): List<Nest> {
-        val byId = local.associateBy { it.id }.toMutableMap()
-        for (r in remote) byId[r.id] = byId[r.id]?.let { mergeNest(it, r) } ?: r
-        return byId.values.toList()
-    }
-
-    private fun mergeNest(local: Nest, remote: Nest): Nest {
-        val updates = (local.updates + remote.updates).distinctBy { it.id }.sortedBy { it.createdEpochMillis }
-        val base = if (remote.updatedAtMillis >= local.updatedAtMillis) remote else local
-        return base.copy(updates = updates)
-    }
-
     /** Record the current auth uid as mine. Kept as a SET: an anonymous volunteer who later saves
      *  their account under an email (or signs into another one) must keep the nests already logged
      *  under the previous uid. This is what "my nests" is filtered by. */
     private fun rememberMe() {
         val uid = auth.currentUserId() ?: return
-        _state.update { s ->
-            s.copy(profile = s.profile.copy(userId = uid, knownUserIds = s.profile.knownUserIds + uid))
-        }
+        _state.update { it.signedInAs(uid) }
     }
 
     /** The uid every record this device writes is attributed to. */
     private fun myUserId(): String? = auth.currentUserId() ?: _state.value.profile.userId
-
-    private fun syncNest(nest: Nest) {
-        val cid = _state.value.community.id
-        scope.launch { auth.ensureSession(); runCatching { cloud.pushNest(nest, cid, auth.currentUserId()) } }
-    }
 
     private fun nowMillis(): Long = Clock.System.now().toEpochMilliseconds()
 
@@ -661,7 +623,9 @@ class CarettaRepository internal constructor(
             if (r.ok) {
                 _state.update { it.copy(accountEmail = email.trim()) }
                 rememberMe()                    // their account uid joins the ones that are mine
-                runCatching { syncOnStart() }   // re-pull their data under the new uid
+                sync.forgetRefusals()
+                recordsWaiting.trySend(Unit)
+                runCatching { refreshFromCloud() }   // re-pull their data under the new uid
             }
             onResult(if (r.ok) null else (r.error ?: "Invalid email or password"))
         }
@@ -801,8 +765,14 @@ class CarettaRepository internal constructor(
             foundByUserId = owner,
             updatedAtMillis = now,
         )
-        val outcome = commit({ it.copy(nests = it.nests + nest.copy(code = nextNestCode(it.nests))) }) {
-            _state.value.nest(id)?.let { syncNest(it) }
+        val outcome = commit({
+            // The uid may be newer than the last sync, which is what notes ours down.
+            (if (owner == null) it else it.signedInAs(owner)).copy(
+                nests = it.nests + nest.copy(code = nextNestCode(it.nests)),
+                unsent = it.waiting.copy(nests = it.waiting.nests + (id to null)),
+            )
+        }) {
+            recordsWaiting.trySend(Unit)
             track(
                 "nest_recorded",
                 mapOf(
@@ -810,7 +780,7 @@ class CarettaRepository internal constructor(
                     "located" to (locationSource != LocationSource.NONE).toString(),
                 ),
             )
-            if (hasPhoto) scope.launch { runCatching { uploadPendingPhotos() } }
+            if (hasPhoto) photosWaiting.trySend(Unit)
             // Best-effort: pull REAL weather (Open-Meteo, free) for this point and cache it on the nest.
             // Offline-safe — the nest already exists; this just enriches it when online.
             if (isNest) {
@@ -902,9 +872,12 @@ class CarettaRepository internal constructor(
     }
 
     private suspend fun saveMarker(marker: SimpleMarker): String? {
-        val outcome = commit({ it.copy(markers = it.markers + marker) }) {
-            scope.launch { auth.ensureSession(); runCatching { cloud.pushMarker(marker, auth.currentUserId()) } }
-        }
+        val outcome = commit({
+            it.copy(
+                markers = it.markers + marker,
+                unsent = it.waiting.copy(markers = it.waiting.markers + marker.id),
+            )
+        }) { recordsWaiting.trySend(Unit) }
         return if (outcome == SaveOutcome.SAVED) marker.id else null
     }
 
@@ -921,7 +894,7 @@ class CarettaRepository internal constructor(
         photoHash: String? = null,
     ): SaveOutcome = commitNest(
         nestId,
-        onSaved = { if (photoPath != null) scope.launch { runCatching { uploadPendingPhotos() } } },
+        onSaved = { if (photoPath != null) photosWaiting.trySend(Unit) },
         transform = observation(kind, body, condition, obsDate, photoPath, photoHash),
     )
 
@@ -997,25 +970,37 @@ class CarettaRepository internal constructor(
 
     /** Publish a recorded patrol → only now may it sync to the cloud (safety: routes aren't shared live). */
     fun publishPatrol(id: String) {
-        val after = _state.updateAndGet { s ->
-            s.copy(patrols = s.patrols.map { if (it.id == id) it.copy(published = true) else it })
+        _state.update { s ->
+            if (s.patrols.none { it.id == id }) return@update s
+            s.copy(
+                patrols = s.patrols.map { if (it.id == id) it.copy(published = true) else it },
+                unsent = s.waiting.copy(patrols = s.waiting.patrols + id),
+            )
         }
-        val p = after.patrols.firstOrNull { it.id == id } ?: return
-        val owner = auth.currentUserId()
-        scope.launch { auth.ensureSession(); runCatching { cloud.pushPatrol(p, owner) } }
+        recordsWaiting.trySend(Unit)
     }
 
     /** Most-recent patrol (for the map status pill), or null if none recorded yet. */
     fun lastPatrol(): Patrol? = _state.value.patrols.lastOrNull()
 
-    /** Stamps the client change-clock on every mutation so LWW merge keeps the newest edit. */
-    private fun AppState.withNest(nestId: String, transform: (Nest) -> Nest): AppState =
-        copy(nests = nests.map { if (it.id == nestId) transform(it).copy(updatedAtMillis = nowMillis()) else it })
+    /** Stamps the client change-clock on every mutation so LWW merge keeps the newest edit, and puts
+     *  the nest among the ones to send, unless the server wouldn't take it. */
+    private fun AppState.withNest(nestId: String, transform: (Nest) -> Nest): AppState {
+        val before = nest(nestId) ?: return this
+        return copy(
+            nests = nests.map { if (it.id == nestId) transform(it).copy(updatedAtMillis = nowMillis()) else it },
+            unsent = when {
+                nestId in waiting.nests || !canEdit(before) -> waiting
+                else -> waiting.copy(nests = waiting.nests + (nestId to before))
+            },
+        )
+    }
 
     /** A background change to a nest (weather, photo uploaded): nobody waits for it, and the saver
      *  retries. What a volunteer enters goes through [commitNest]. */
     private fun update(nestId: String, transform: (Nest) -> Nest) {
-        _state.updateAndGet { it.withNest(nestId, transform) }.nest(nestId)?.let { syncNest(it) }
+        _state.update { it.withNest(nestId, transform) }
+        recordsWaiting.trySend(Unit)
     }
 }
 

@@ -27,7 +27,8 @@ import kotlinx.coroutines.sync.withLock
  * Supabase, and either half can move without touching the app.
  */
 interface PhotoStorage {
-    /** Upload [bytes] and return the stored object path, or null if it didn't go through. */
+    /** Upload [bytes] and return the stored object path, or null if storage refused this photo. Throws
+     *  when it can't be reached or can't answer now: the same upload may work later. */
     suspend fun upload(path: String, bytes: ByteArray): String?
 
     /** Fetch a stored object's bytes, or null (offline, deleted, not permitted). */
@@ -48,13 +49,13 @@ class R2PhotoStorage(private val auth: AuthBackend) : PhotoStorage {
     private val http = HttpClient()
 
     override suspend fun upload(path: String, bytes: ByteArray): String? {
-        val token = auth.accessToken() ?: return null
+        val token = auth.accessToken() ?: throw CloudBusy("no session")
         val resp = http.put("$PHOTO_ENDPOINT/$path") {
             header("Authorization", "Bearer $token")
             contentType(ContentType.Image.JPEG)
             setBody(bytes)
         }
-        return if (resp.status.isSuccess()) path else null
+        return if (resp.accepted()) path else null
     }
 
     override suspend fun download(path: String): ByteArray? {

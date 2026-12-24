@@ -5,14 +5,15 @@ import com.carettafriends.domain.Community
 import com.carettafriends.domain.Nest
 import com.carettafriends.domain.Patrol
 import com.carettafriends.domain.SimpleMarker
-import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.DefaultRequest
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
@@ -28,18 +29,40 @@ import kotlinx.serialization.json.JsonElement
  * Relational (hybrid) model: community → beach are relational parents; nest/marker/patrol are
  * aggregate roots with FOREIGN KEYS to their parents. The nest timeline (updates/excavation/temps)
  * stays in the JSONB payload (one aggregate = one document). To keep FK sync safe, parents are
- * pushed BEFORE children (see [CarettaRepository.syncOnStart]) and every write is an idempotent upsert.
+ * pushed BEFORE children (see [CloudSync]) and every write can be repeated safely.
+ *
+ * Every call throws when the server can't be reached or can't answer now ([CloudBusy]); a normal
+ * return is its answer.
  */
 interface CloudBackend {
-    suspend fun pushCommunity(community: Community)
-    suspend fun pushBeach(beach: Beach)
-    suspend fun pushNest(nest: Nest, communityId: String, ownerId: String?)
-    suspend fun pushMarker(marker: SimpleMarker, ownerId: String?)
-    suspend fun pushPatrol(patrol: Patrol, ownerId: String?)
+    suspend fun pushCommunity(community: Community): PushResult
+    /** Beaches, markers and patrols never change once made: one the server already has is left alone. */
+    suspend fun pushBeach(beach: Beach): PushResult
+    suspend fun pushNest(nest: Nest, communityId: String, ownerId: String): PushResult
+    suspend fun pushMarker(marker: SimpleMarker, ownerId: String): PushResult
+    suspend fun pushPatrol(patrol: Patrol, ownerId: String): PushResult
     suspend fun pullBeaches(): List<Beach>
     suspend fun pullNests(): List<Nest>
     suspend fun pullMarkers(): List<SimpleMarker>
     suspend fun pullDeletedIds(table: String): Set<String>
+}
+
+/** The server's answer to a record. */
+enum class PushResult {
+    SENT,
+
+    /** It will not take this record as it is: somebody else's row, or data it rejects. */
+    REFUSED,
+}
+
+/** No answer worth acting on: no session, a rate limit, a server error. The same request may work later. */
+class CloudBusy(message: String) : Exception(message)
+
+/** Did the server do it? False: it refused, and asking again won't help. Throws [CloudBusy] otherwise. */
+internal fun HttpResponse.accepted(): Boolean = when (status.value) {
+    in 200..299 -> true
+    in 300..399, 401, 408, 425, 429, in 500..599 -> throw CloudBusy("HTTP ${status.value}")
+    else -> false
 }
 
 @Serializable
@@ -117,24 +140,34 @@ private data class PatrolRow(
  * backend-agnostic (swap [base] + headers for Cloudflare later) and avoids the supabase-kt/Kotlin
  * ABI coupling that blocks the iOS Native target. Auth (V2) stays Supabase, layered separately.
  */
-class SupabaseCloud(private val auth: AuthBackend) : CloudBackend {
+class SupabaseCloud internal constructor(
+    private val auth: AuthBackend,
+    engine: HttpClientEngine? = null,
+) : CloudBackend {
     private val base = SupabaseConfig.URL.trimEnd('/') + "/rest/v1"
-    private val http = HttpClient {
+    private val http = httpClient(engine) {
         install(ContentNegotiation) { json(cloudJson) }
         install(DefaultRequest) { header("apikey", SupabaseConfig.ANON_KEY) }
     }
 
-    /** Authenticated as the volunteer (JWT) when signed in, else anon key (RLS decides what that can do). */
-    private suspend fun bearer(): String = "Bearer ${auth.accessToken() ?: SupabaseConfig.ANON_KEY}"
+    /** The volunteer's own token. The anon key alone may do nothing here (0003): without a session a
+     *  read would come back empty and look like an answer. */
+    private suspend fun bearer(): String = "Bearer ${auth.accessToken() ?: throw CloudBusy("no session")}"
 
-    /** PostgREST upsert: POST a row array; merge-duplicates resolves conflicts on the primary key. */
-    private suspend inline fun <reified T> upsert(table: String, row: T) {
-        http.post("$base/$table") {
+    /** POST a row array. An existing row with this primary key is overwritten, or kept with [keep]. */
+    private suspend inline fun <reified T> push(table: String, row: T, keep: Boolean = false): PushResult {
+        val taken = http.post("$base/$table") {
             header("Authorization", bearer())
-            header("Prefer", "resolution=merge-duplicates,return=minimal")
+            header("Prefer", "resolution=${if (keep) "ignore" else "merge"}-duplicates,return=minimal")
             contentType(ContentType.Application.Json)
             setBody(listOf(row))
-        }
+        }.accepted()
+        return if (taken) PushResult.SENT else PushResult.REFUSED
+    }
+
+    private suspend inline fun <reified T> select(query: String): List<T> {
+        val response = http.get("$base/$query") { header("Authorization", bearer()) }
+        return if (response.accepted()) response.body() else throw CloudBusy("HTTP ${response.status.value}")
     }
 
     /**
@@ -145,15 +178,14 @@ class SupabaseCloud(private val auth: AuthBackend) : CloudBackend {
      * Everyone else kept it on their map forever, because the merge is a union.
      */
     override suspend fun pullDeletedIds(table: String): Set<String> =
-        http.get("$base/$table?select=id&deleted_at=not.is.null") { header("Authorization", bearer()) }
-            .body<List<IdRow>>().mapTo(mutableSetOf()) { it.id }
+        select<IdRow>("$table?select=id&deleted_at=not.is.null").mapTo(mutableSetOf()) { it.id }
 
     /** PostgREST select of live rows only (soft-deleted tombstones filtered server-side). */
     private suspend inline fun <reified T> selectLive(table: String): List<T> =
-        http.get("$base/$table?select=*&deleted_at=is.null") { header("Authorization", bearer()) }.body()
+        select("$table?select=*&deleted_at=is.null")
 
-    override suspend fun pushCommunity(community: Community) {
-        upsert(
+    override suspend fun pushCommunity(community: Community): PushResult =
+        push(
             "community",
             CommunityRow(
                 id = community.id,
@@ -166,10 +198,9 @@ class SupabaseCloud(private val auth: AuthBackend) : CloudBackend {
                 payload = cloudJson.encodeToJsonElement(Community.serializer(), community),
             ),
         )
-    }
 
-    override suspend fun pushBeach(beach: Beach) {
-        upsert(
+    override suspend fun pushBeach(beach: Beach): PushResult =
+        push(
             "beach",
             BeachRow(
                 id = beach.id,
@@ -182,11 +213,11 @@ class SupabaseCloud(private val auth: AuthBackend) : CloudBackend {
                 leaderAvatar = beach.leaderAvatar,
                 payload = cloudJson.encodeToJsonElement(Beach.serializer(), beach),
             ),
+            keep = true,
         )
-    }
 
-    override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String?) {
-        upsert(
+    override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String): PushResult =
+        push(
             "nests",
             NestRow(
                 id = nest.id,
@@ -205,10 +236,9 @@ class SupabaseCloud(private val auth: AuthBackend) : CloudBackend {
                 payload = cloudJson.encodeToJsonElement(Nest.serializer(), nest),
             ),
         )
-    }
 
-    override suspend fun pushMarker(marker: SimpleMarker, ownerId: String?) {
-        upsert(
+    override suspend fun pushMarker(marker: SimpleMarker, ownerId: String): PushResult =
+        push(
             "markers",
             MarkerRow(
                 id = marker.id,
@@ -220,11 +250,11 @@ class SupabaseCloud(private val auth: AuthBackend) : CloudBackend {
                 note = marker.note,
                 payload = cloudJson.encodeToJsonElement(SimpleMarker.serializer(), marker),
             ),
+            keep = true,
         )
-    }
 
-    override suspend fun pushPatrol(patrol: Patrol, ownerId: String?) {
-        upsert(
+    override suspend fun pushPatrol(patrol: Patrol, ownerId: String): PushResult =
+        push(
             "patrols",
             PatrolRow(
                 id = patrol.id,
@@ -234,8 +264,8 @@ class SupabaseCloud(private val auth: AuthBackend) : CloudBackend {
                 byName = patrol.by,
                 payload = cloudJson.encodeToJsonElement(Patrol.serializer(), patrol),
             ),
+            keep = true,
         )
-    }
 
     override suspend fun pullBeaches(): List<Beach> =
         selectLive<BeachRow>("beach")

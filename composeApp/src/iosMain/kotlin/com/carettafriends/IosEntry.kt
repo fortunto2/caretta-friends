@@ -24,6 +24,8 @@ import com.carettafriends.ui.screens.OnboardingScreen
 import com.carettafriends.ui.screens.ProfileScreen
 import com.carettafriends.ui.screens.StatsScreen
 import com.carettafriends.ui.theme.CarettaTheme
+import platform.Foundation.NSNotificationCenter
+import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.UIKit.UIViewController
 
 /**
@@ -32,6 +34,12 @@ import platform.UIKit.UIViewController
  */
 object SharedRepo {
     val repo = CarettaRepository()
+
+    init {
+        NSNotificationCenter.defaultCenter.addObserverForName(
+            name = UIApplicationWillEnterForegroundNotification, `object` = null, queue = null,
+        ) { _ -> repo.onForeground() }
+    }
 }
 
 /** A nest point for the native iOS MapLibre map. [dateShort] = found date "d.MM" (for the AR badge). */

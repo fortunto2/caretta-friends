@@ -40,7 +40,7 @@ class RepositoryRaceTest {
     fun changes_made_at_the_same_moment_all_survive() = runBlocking<Unit> {
         val phone = TestPhone()
         try {
-            phone.install(installedState(listOf(crawl("old", "GZP-7"))))
+            phone.install(installedState(listOf(crawl("old", "GZP-7", ME))))
             val repo = phone.launch()
             val each = 250
             listOf<suspend (Int) -> Unit>(

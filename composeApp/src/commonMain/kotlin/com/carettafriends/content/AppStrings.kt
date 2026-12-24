@@ -141,6 +141,7 @@ class AppStrings(private val m: Map<String, String>, val months: List<String>) {
     val saveNest: String get() = m.getValue("saveNest")
     val saveFailed: String get() = m.getValue("saveFailed")
     val saveNestGone: String get() = m.getValue("saveNestGone")
+    val notSentYet: String get() = m.getValue("notSentYet")
     val saveFalseCrawl: String get() = m.getValue("saveFalseCrawl")
     val trendsTitle: String get() = m.getValue("trendsTitle")
     val toSea: String get() = m.getValue("toSea")
@@ -457,6 +458,7 @@ private fun enStrings() = AppStrings(
         "saveNest" to "Save nest 🐢",
         "saveFailed" to "Not saved: the phone couldn't write it, it may be out of space. Everything you entered is still here. Free up some space and save again.",
         "saveNestGone" to "Not saved: this nest has just been removed from the map. What you entered is still here.",
+        "notSentYet" to "📡 Saved on this phone, not shared with the others yet. The app keeps trying by itself.",
         "saveFalseCrawl" to "Save false crawl 🌀",
         "trendsTitle" to "Trends",
         "toSea" to "🐢 to sea",
@@ -766,6 +768,7 @@ private fun ruStrings() = AppStrings(
         "saveNest" to "Сохранить гнездо 🐢",
         "saveFailed" to "Не сохранено: телефон не смог записать данные, возможно, кончилось место. Всё введённое осталось здесь. Освободите место и сохраните ещё раз.",
         "saveNestGone" to "Не сохранено: это гнездо только что убрали с карты. Всё введённое осталось здесь.",
+        "notSentYet" to "📡 Сохранено на этом телефоне, остальные пока не видят. Приложение само отправит, когда получится.",
         "saveFalseCrawl" to "Сохранить ложный выход 🌀",
         "trendsTitle" to "Тренды",
         "toSea" to "🐢 в море",
@@ -1075,6 +1078,7 @@ private fun trStrings() = AppStrings(
         "saveNest" to "Yuvayı kaydet 🐢",
         "saveFailed" to "Kaydedilmedi: telefon kaydı yazamadı, yer kalmamış olabilir. Girdiğiniz her şey burada duruyor. Yer açıp yeniden kaydedin.",
         "saveNestGone" to "Kaydedilmedi: bu yuva az önce haritadan kaldırıldı. Girdiğiniz her şey burada duruyor.",
+        "notSentYet" to "📡 Bu telefonda kayıtlı, diğerleri henüz görmüyor. Uygulama kendiliğinden göndermeyi dener.",
         "saveFalseCrawl" to "Boş çıkışı kaydet 🌀",
         "trendsTitle" to "Eğilimler",
         "toSea" to "🐢 denize",

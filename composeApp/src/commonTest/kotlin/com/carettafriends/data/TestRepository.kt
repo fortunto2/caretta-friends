@@ -14,11 +14,14 @@ import com.carettafriends.domain.SimpleMarker
 import com.carettafriends.domain.Visibility
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okio.FileSystem
 import okio.Path
+import kotlin.concurrent.Volatile
 
 /** The name every install in the stores already uses: changing it would lose their records. */
 internal const val INSTALLED_STATE_FILE = "caretta_state_v2.json"
@@ -39,14 +42,20 @@ internal class TestPhone(val cloud: FakeCloud = FakeCloud()) {
         writeUtf8(testJson.encodeToString(state))
     }
 
-    /** Open the app and let its start-up sync run as far as the network. */
-    suspend fun launch(): CarettaRepository {
+    /** Open the app and let its start-up sync run as far as the network. By default it doesn't get
+     *  round to trying again within a test. */
+    suspend fun launch(
+        cloud: FakeCloud = this.cloud,
+        networkRetryMs: Long = 3_600_000,
+        photos: PhotoStorage = NoPhotos,
+    ): CarettaRepository {
         val repo = CarettaRepository(
             store = store,
             auth = FakeAuth(),
             cloud = cloud,
-            photos = NoPhotos,
+            photos = photos,
             airQuality = null,
+            networkRetryMs = networkRetryMs,
             track = { _, _ -> },
         )
         cloud.reached.await()
@@ -90,20 +99,24 @@ internal fun installedState(nests: List<Nest> = emptyList()): AppState = AppStat
     shoreline = listOf(listOf(TEST_POINT)),
 )
 
+/** The uid the phone under test is signed in with. */
+internal const val ME = "test-user"
+
 /** A false crawl, so nothing asks the weather service about it. */
-internal fun crawl(id: String, code: String): Nest = Nest(
+internal fun crawl(id: String, code: String, owner: String? = "someone-else"): Nest = Nest(
     id = id, code = code, beachId = "osm-1", point = TEST_POINT, isNest = false,
-    foundDate = today(), status = NestStatus.FALSE_CRAWL, foundByUserId = "someone-else",
+    foundDate = today(), status = NestStatus.FALSE_CRAWL, foundByUserId = owner,
 )
 
-internal suspend fun CarettaRepository.recordCrawl(): String? = addNest(
+internal suspend fun CarettaRepository.recordCrawl(photo: Path? = null): String? = addNest(
     point = TEST_POINT,
     beachId = "osm-1",
     isNest = false,
     exposure = null,
     protection = ProtectionLevel.NONE,
     clutchSizeEst = null,
-    hasPhoto = false,
+    hasPhoto = photo != null,
+    photoPath = photo?.toString(),
     locationSource = LocationSource.NONE,
     visibility = Visibility.PUBLIC,
 )
@@ -120,13 +133,30 @@ internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : Cl
     val reached = CompletableDeferred<Unit>()
     val pushedNests = CompletableDeferred<Nest>()
 
-    override suspend fun pushCommunity(community: Community) = Unit
-    override suspend fun pushBeach(beach: Beach) = Unit
-    override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String?) {
-        pushedNests.complete(nest)
+    /** Every nest that arrived, in order, and the id of every write that was tried. */
+    val nestPushes = MutableStateFlow<List<Nest>>(emptyList())
+    val tried = MutableStateFlow<List<String>>(emptyList())
+
+    /** What becomes of a write. A throw is no connection. */
+    @Volatile
+    var answer: (id: String) -> PushResult = { PushResult.SENT }
+
+    private fun write(id: String): PushResult {
+        tried.update { it + id }
+        return answer(id)
     }
-    override suspend fun pushMarker(marker: SimpleMarker, ownerId: String?) = Unit
-    override suspend fun pushPatrol(patrol: Patrol, ownerId: String?) = Unit
+
+    override suspend fun pushCommunity(community: Community) = PushResult.SENT
+    override suspend fun pushBeach(beach: Beach) = write(beach.id)
+    override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String): PushResult =
+        write(nest.id).also {
+            if (it == PushResult.SENT) {
+                nestPushes.update { all -> all + nest }
+                pushedNests.complete(nest)
+            }
+        }
+    override suspend fun pushMarker(marker: SimpleMarker, ownerId: String) = write(marker.id)
+    override suspend fun pushPatrol(patrol: Patrol, ownerId: String) = write(patrol.id)
     override suspend fun pullBeaches(): List<Beach> {
         reached.complete(Unit)
         online.await()
@@ -137,10 +167,10 @@ internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : Cl
     override suspend fun pullDeletedIds(table: String): Set<String> = emptySet()
 }
 
-private class FakeAuth : AuthBackend {
-    override suspend fun ensureSession(): AuthSession? = null
-    override fun currentUserId(): String = "test-user"
-    override suspend fun accessToken(): String? = null
+internal class FakeAuth : AuthBackend {
+    override suspend fun ensureSession() = AuthSession("access", "refresh", Long.MAX_VALUE, ME)
+    override fun currentUserId(): String = ME
+    override suspend fun accessToken(): String = "access"
     override fun currentEmail(): String? = null
     override suspend fun linkEmail(email: String, password: String) = AuthOutcome(false)
     override suspend fun signInEmail(email: String, password: String) = AuthOutcome(false)

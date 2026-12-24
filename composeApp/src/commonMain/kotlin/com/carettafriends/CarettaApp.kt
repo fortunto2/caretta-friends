@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -55,14 +56,17 @@ private fun tabFromKey(k: String): Screen = when (k) {
     else -> Screen.Map
 }
 
+/** [foregroundCount] grows each time the app comes to the screen, the first time included. */
 @Composable
-fun CarettaApp() {
+fun CarettaApp(foregroundCount: Int = 1) {
     CarettaTheme {
         val repo = remember { CarettaRepository() }
         val nav = remember { Navigator() }
         val state by repo.state.collectAsState()
         val current = nav.current
         val s = com.carettafriends.content.appStrings(state.profile.language)
+
+        LaunchedEffect(foregroundCount) { if (foregroundCount > 1) repo.onForeground() }
 
         PlatformBackHandler(enabled = nav.canGoBack) { nav.back() }
 

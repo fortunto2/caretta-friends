@@ -369,6 +369,17 @@ data class Profile(
         get() = memberRole != MemberRole.VOLUNTEER
 }
 
+/** What was recorded on this phone and the server has not confirmed yet, by record id. Kept in the
+ *  state, so it reaches the disk in the same write as the record itself. */
+@Serializable
+data class Unsent(
+    /** Each nest with the copy the server had before the change made here. Null: it never had one, as
+     *  far as this phone knows. */
+    val nests: Map<String, Nest?> = emptyMap(),
+    val markers: Set<String> = emptySet(),
+    val patrols: Set<String> = emptySet(),
+)
+
 /** Whole app state (single source of truth for the in-memory repository). */
 @Serializable
 data class AppState(
@@ -398,6 +409,8 @@ data class AppState(
     val air: AirStatus? = null,
     /** Signed-in email, or null while still an anonymous volunteer (drives the profile sign-in CTA). */
     val accountEmail: String? = null,
+    /** Null only in a file written by 1.0.7 and earlier, which kept no track of it. Read it as [waiting]. */
+    val unsent: Unsent? = null,
     /** One-shot "centre the map here" request (e.g. from a nest's geo card). Transient — never
      *  serialized, so it can't survive a relaunch and re-focus the map. Set via [focusMap], consumed
      *  via [takeMapFocus]. */
@@ -437,6 +450,23 @@ data class AppState(
     /** Every auth uid that is me (anonymous first run → linked email → a later sign-in). */
     val myUserIds: Set<String>
         get() = profile.knownUserIds + setOfNotNull(profile.userId)
+
+    val waiting: Unsent get() = unsent ?: Unsent()
+
+    /** The uid this phone writes under from now on; the earlier ones stay mine. */
+    fun signedInAs(uid: String): AppState =
+        copy(profile = profile.copy(userId = uid, knownUserIds = myUserIds + uid))
+
+    /**
+     * Will the server take a change to this nest? It does from the account that owns the row, and only
+     * from that one: not from another volunteer, and not from us under an earlier uid. A nest it has
+     * never had goes up under whichever uid we have by then.
+     */
+    fun canEdit(n: Nest): Boolean = when {
+        n.foundByUserId != null && n.foundByUserId == profile.userId -> true
+        n.id !in waiting.nests || waiting.nests[n.id] != null -> false
+        else -> n.foundByUserId == null || n.foundByUserId in myUserIds
+    }
 
     /** May this volunteer record a patrol? Signed in (their walk is attributable) and holding a
      *  role — see [Profile.hasRole]. Stated here so screens don't each invent their own rule. */

@@ -221,6 +221,8 @@ fun NestDetailScreen(
                 StatusPill(n.status, s)
             }
 
+            if (n.id in state.waiting.nests) NoticeBox(s.notSentYet, c.warn)
+
             // Unconfirmed banner (informational — a nest is confirmed by adding a photo/observation).
             // Only nag when there's genuinely no photo — a photographed nest (even without precise GPS)
             // shouldn't be told it "needs a photo".
@@ -369,6 +371,21 @@ fun NestDetailScreen(
                 }
             }
         }
+    }
+}
+
+/** One thing the volunteer should know about this nest. */
+@Composable
+private fun NoticeBox(text: String, color: Color) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(color.copy(alpha = 0.16f))
+            .border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(text, color = color, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
     }
 }
 

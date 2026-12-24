@@ -90,7 +90,7 @@ class RepositorySaveTest {
      *  once there is room. */
     @Test
     fun a_full_phone_refuses_every_edit_of_a_nest_and_says_so() = runBlocking<Unit> {
-        val before = crawl("old", "GZP-7")
+        val before = crawl("old", "GZP-7", ME)
         phone.install(installedState(listOf(before)))
         val repo = phone.launch()
         val yesterday = today().minus(DatePeriod(days = 1))
@@ -113,7 +113,11 @@ class RepositorySaveTest {
             assertEquals(repo.state.value.nest("old"), phone.stateOnDisk()?.nest("old"), "edit $i isn't on disk")
         }
         val stored = assertNotNull(phone.stateOnDisk()?.nest("old"))
-        assertEquals(stored.updates.take(1), phone.cloud.pushedNests.await().updates, "a refused edit was uploaded")
+        eventually("every edit is uploaded") { phone.cloud.nestPushes.value.lastOrNull()?.updates == stored.updates }
+        // Edits made in quick succession may go up together, but never one that was refused.
+        phone.cloud.nestPushes.value.forEach {
+            assertEquals(stored.updates.take(it.updates.size), it.updates, "a refused edit was uploaded")
+        }
         assertEquals(80, stored.excavation?.shells)
         assertEquals(yesterday, stored.foundDate)
         // Once each: the refused attempts left nothing behind.
