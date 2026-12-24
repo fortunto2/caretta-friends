@@ -60,6 +60,10 @@ grep -E '^FAIL|checks failed' "$tmp/before.log"
 for t in nests markers; do for h in _postgis_index_extent _postgis_stats st_estimatedextent; do
     grep -q "^FAIL $t: $h tells anon nothing" "$tmp/before.log" || { echo "$h gave no extent of $t without 0011" >&2; exit 1; }
 done; done
+# So must the row estimates.
+for c in nests.lat nests.lng markers.lat markers.lng markers.note; do
+    grep -q "^FAIL $c: row estimates" "$tmp/before.log" || { echo "row estimates did not give away $c without 0011" >&2; exit 1; }
+done
 
 echo "== with every migration: the checks must pass"
 sql -d after -f tests/private_reads_test.sql

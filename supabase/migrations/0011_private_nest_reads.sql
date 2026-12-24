@@ -33,7 +33,7 @@
 --     such a code (GZP-31 twice) and cannot warn that the spot is already recorded.
 --
 -- To undo: the same two ALTER POLICY statements with `using (true)`; the spatial indexes are in 0001
--- and 0004.
+-- and 0004, and `set statistics -1` lets ANALYZE measure a column again.
 -- Idempotent. Test: supabase/tests/run.sh
 --
 -- All or nothing, and it never queues behind a long read: a waiting exclusive lock would hold up every
@@ -64,9 +64,22 @@ alter view beach_nest_stats set (security_invoker = true);
 -- nests_near() or markers_near(), and they still work: tables this small do not need the index.
 drop index if exists nests_geog_gix;
 drop index if exists markers_geog_gix;
-alter table nests   alter column geog type geography(Point, 4326);  -- same type: drops the old statistics
-alter table markers alter column geog type geography(Point, 4326);
-alter table nests   alter column geog set statistics 0;             -- and ANALYZE collects no new ones
-alter table markers alter column geog set statistics 0;
+--
+-- The planner leaks the same way. For lat, lng and note it looks up statistics even when RLS hides the
+-- row, so the estimated row count of "lat < X" (EXPLAIN, or Prefer: count=planned over REST) moves when X
+-- passes a hidden nest. payload has the same position, but its operators are not leakproof and Postgres
+-- then ignores the statistics.
+--
+-- "Changing" a column to its own type rewrites nothing and drops its old statistics; target 0 makes
+-- ANALYZE collect no new ones. The app never filters on these columns, so no query gets slower.
+alter table nests
+    alter column geog type geography(Point, 4326), alter column geog set statistics 0,
+    alter column lat  type double precision,       alter column lat  set statistics 0,
+    alter column lng  type double precision,       alter column lng  set statistics 0;
+alter table markers
+    alter column geog type geography(Point, 4326), alter column geog set statistics 0,
+    alter column lat  type double precision,       alter column lat  set statistics 0,
+    alter column lng  type double precision,       alter column lng  set statistics 0,
+    alter column note type text,                   alter column note set statistics 0;
 
 commit;

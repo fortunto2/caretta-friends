@@ -65,6 +65,23 @@ exception when internal_error then
     return null;
 end $$;
 
+-- How many rows the planner expects, which PostgREST also tells anyone who asks for count=planned.
+create function t.planned(tbl text, condition text) returns numeric language plpgsql as $$
+declare plan json;
+begin
+    execute format('explain (format json) select id from %I where %s', tbl, condition) into plan;
+    return (plan -> 0 -> 'Plan' ->> 'Plan Rows')::numeric;
+end $$;
+
+-- The columns that say where a record is, or what its finder wrote about it.
+create view t.secret_column as
+    select tbl, col from unnest(array['nests', 'markers']) tbl, unnest(array['geog', 'lat', 'lng', 'note']) col
+    where (tbl, col) <> ('nests', 'note');
+create function t.has_statistics(tbl text, col text) returns boolean language sql as $$
+    select exists (select from pg_statistic s join pg_attribute a on a.attrelid = s.starelid and a.attnum = s.staattnum
+                   where s.starelid = tbl::regclass and a.attname = col)
+$$;
+
 \set finder  '''00000000-0000-0000-0000-00000000000a'''
 \set other   '''00000000-0000-0000-0000-00000000000b'''
 \set leaving '''00000000-0000-0000-0000-00000000000c'''
@@ -129,12 +146,30 @@ select t.ok('beach_nest_stats: the bare anon key reads nothing', not exists (sel
 select t.ok(tbl || ': ' || helper || ' tells anon nothing from old statistics or an index', t.extent(helper, tbl) is null)
 from unnest(array['nests', 'markers']) tbl, unnest(array['_postgis_index_extent', '_postgis_stats', 'st_estimatedextent']) helper;
 reset role;
+select t.ok(tbl || '.' || col || ': the statistics from before 0011 are gone', not t.has_statistics(tbl, col)) from t.secret_column;
+
+-- One private record far from a thousand public ones, then ANALYZE as autovacuum would.
+insert into nests (id, owner_id, lat, lng, payload)
+    select 'spread-' || g, :finder::uuid, 10 + g * 0.001, 18 + g * 0.001, '{"visibility":"PUBLIC"}'::jsonb from generate_series(1, 999) g
+    union all select 'spread-secret', :finder::uuid, 12.5, 22.5, '{"visibility":"PRIVATE"}'::jsonb;
+insert into markers (id, owner_id, lat, lng, note, payload)
+    select id, owner_id, lat, lng, case id when 'spread-secret' then 'm' else 'a' || id end, payload from nests where id like 'spread-%';
 analyze nests;
 analyze markers;
+select t.ok(tbl || '.' || col || ': ANALYZE collects no statistics', not t.has_statistics(tbl, col)) from t.secret_column;
+select t.login(:other);
+-- Nothing this volunteer can read lies between the two bounds, so the estimate must not change either.
+select t.ok(tbl || '.' || col || ': row estimates do not give away a private value',
+            t.planned(tbl, format('%I < %L', col, below)) = t.planned(tbl, format('%I < %L', col, above)))
+from (values ('nests', 'lat', '11.1', '13'), ('nests', 'lng', '20.1', '23'),
+             ('markers', 'lat', '11.1', '13'), ('markers', 'lng', '20.1', '23'), ('markers', 'note', 'b', 'n')) v (tbl, col, below, above);
+reset role;
 set role anon;
 select t.ok(tbl || ': ' || helper || ' tells anon nothing after ANALYZE', t.extent(helper, tbl) is null)
 from unnest(array['nests', 'markers']) tbl, unnest(array['_postgis_index_extent', '_postgis_stats', 'st_estimatedextent']) helper;
 reset role;
+delete from nests   where id like 'spread-%';
+delete from markers where id like 'spread-%';
 set role service_role;
 select t.ok('nests: the admin reads everything',   (select count(*) = 10 from nests));
 select t.ok('markers: the admin reads everything', (select count(*) = 11 from markers));
