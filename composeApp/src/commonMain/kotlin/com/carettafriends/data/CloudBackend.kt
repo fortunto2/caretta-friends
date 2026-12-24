@@ -73,7 +73,7 @@ private data class BeachRow(
 )
 
 @Serializable
-private data class NestRow(
+internal data class NestRow(
     val id: String,
     val code: String,
     @SerialName("beach_id") val beachId: String,
@@ -88,7 +88,15 @@ private data class NestRow(
     @SerialName("found_date") val foundDate: String,
     @SerialName("created_by") val createdBy: String,
     val payload: JsonElement,
-)
+) {
+    /** The row's `owner_id` is the authoritative "who logged this" — it's set server-side from the
+     *  JWT and exists for every nest ever synced, including the ones recorded before the client
+     *  started stamping [Nest.foundByUserId]. Lift it onto the aggregate so "my nests" works on
+     *  historic data instead of guessing from display names. A row without one belongs to nobody any
+     *  more: its finder deleted the account, and a uid left in the payload must not bring them back. */
+    fun nest(): Nest? = runCatching { cloudJson.decodeFromJsonElement(Nest.serializer(), payload) }.getOrNull()
+        ?.copy(foundByUserId = ownerId)
+}
 
 @Serializable
 private data class MarkerRow(
@@ -241,15 +249,7 @@ class SupabaseCloud(private val auth: AuthBackend) : CloudBackend {
         selectLive<BeachRow>("beach")
             .mapNotNull { runCatching { cloudJson.decodeFromJsonElement(Beach.serializer(), it.payload) }.getOrNull() }
 
-    /** The row's `owner_id` is the authoritative "who logged this" — it's set server-side from the
-     *  JWT and exists for every nest ever synced, including the ones recorded before the client
-     *  started stamping [Nest.foundByUserId]. Lift it onto the aggregate so "my nests" works on
-     *  historic data instead of guessing from display names. */
-    override suspend fun pullNests(): List<Nest> =
-        selectLive<NestRow>("nests").mapNotNull { row ->
-            runCatching { cloudJson.decodeFromJsonElement(Nest.serializer(), row.payload) }.getOrNull()
-                ?.let { it.copy(foundByUserId = row.ownerId ?: it.foundByUserId) }
-        }
+    override suspend fun pullNests(): List<Nest> = selectLive<NestRow>("nests").mapNotNull { it.nest() }
 
     override suspend fun pullMarkers(): List<SimpleMarker> =
         selectLive<MarkerRow>("markers")

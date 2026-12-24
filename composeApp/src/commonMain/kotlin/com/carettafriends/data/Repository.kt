@@ -426,19 +426,10 @@ class CarettaRepository {
             .distinctBy { it.id }
     }
 
-    /** Nest merge: scalars last-write-wins by updatedAtMillis, timeline UNIONed by update id.
-     *  This is the fix for the old "remote clobbers local" bug — two volunteers adding observations
-     *  offline to the same nest no longer lose each other's entries. */
     private fun mergeNests(local: List<Nest>, remote: List<Nest>): List<Nest> {
         val byId = local.associateBy { it.id }.toMutableMap()
         for (r in remote) byId[r.id] = byId[r.id]?.let { mergeNest(it, r) } ?: r
         return byId.values.toList()
-    }
-
-    private fun mergeNest(local: Nest, remote: Nest): Nest {
-        val updates = (local.updates + remote.updates).distinctBy { it.id }.sortedBy { it.createdEpochMillis }
-        val base = if (remote.updatedAtMillis >= local.updatedAtMillis) remote else local
-        return base.copy(updates = updates)
     }
 
     /** Record the current auth uid as mine. Kept as a SET: an anonymous volunteer who later saves
@@ -582,9 +573,9 @@ class CarettaRepository {
      * Permanently delete the volunteer's account, on the server and on this device.
      *
      * Required by App Store guideline 5.1.1(v) for any app offering account creation. The nests,
-     * markers and patrols they recorded are kept on the shared map but detached from them — they
+     * markers and patrols they recorded are kept on the shared map without their name and uid — they
      * are the community's conservation record, and the project rule is that field observations are
-     * never destroyed (see supabase/migrations/0006_account_deletion.sql).
+     * never destroyed (see supabase/migrations/0012_anonymous_after_deletion.sql).
      *
      * Afterwards the app is back to a first-install state; the next sync signs in a brand-new
      * anonymous user.
