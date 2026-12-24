@@ -43,12 +43,12 @@ class RepositoryRaceTest {
             phone.install(installedState(listOf(crawl("old", "GZP-7"))))
             val repo = phone.launch()
             val each = 250
-            listOf<(Int) -> Unit>(
+            listOf<suspend (Int) -> Unit>(
                 { repo.toggleWatch("a$it") },
                 { repo.toggleWatch("b$it") },
                 { repo.addPatrol("osm-1", 1000, emptyList(), 60) },
                 { repo.setStatus("old", com.carettafriends.domain.NestStatus.FALSE_CRAWL) },
-            ).map { change -> launch(Dispatchers.Default) { repeat(each, change) } }.joinAll()
+            ).map { change -> launch(Dispatchers.Default) { repeat(each) { change(it) } } }.joinAll()
 
             val s = repo.state.value
             assertEquals(2 * each, s.profile.watchedNestIds.size)

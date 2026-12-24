@@ -75,6 +75,8 @@ import com.carettafriends.ui.DialogAction
 import com.carettafriends.ui.DialogStyle
 import com.carettafriends.ui.PickedPhoto
 import com.carettafriends.ui.PlatformChoiceDialog
+import com.carettafriends.ui.SaveFailure
+import com.carettafriends.ui.rememberFormSave
 import com.carettafriends.ui.choiceAction
 import com.carettafriends.ui.components.TopBar
 import com.carettafriends.ui.rememberCameraCapture
@@ -164,8 +166,7 @@ fun AddNestScreen(
     var offBeachAsk by remember { mutableStateOf(false) }
     var searchingBeach by remember { mutableStateOf(false) }
     var beachSearchFailed by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var saveFailed by remember { mutableStateOf(false) }
+    val form = rememberFormSave()
     // The point the nest/marker will be saved at (photo EXIF fix, else the chosen beach centre).
     // Hoisted to function scope so the pinned Save footer can read it too.
     val shownPoint = fixPoint ?: selectedBeach.center
@@ -393,25 +394,9 @@ fun AddNestScreen(
             isNest -> s.saveNest
             else -> s.saveFalseCrawl
         }
-        // The form closes only once the record is on disk. If the phone couldn't store it, the form
-        // stays exactly as it is and says so.
-        fun save(leave: (String) -> Unit, write: suspend () -> String?) {
-            if (saving) return
-            saving = true
-            saveFailed = false
-            scope.launch {
-                val id = write()
-                if (id != null) {
-                    leave(id)
-                } else {
-                    saving = false
-                    saveFailed = true
-                }
-            }
-        }
         // Open the just-created nest so you can act on it right away (add updates, excavate).
         val saveNest = {
-            save(onNestSaved) {
+            form.runNew(onNestSaved) {
                 repo.addNest(
                     point = shownPoint,
                     beachId = selectedBeach.id,
@@ -433,10 +418,10 @@ fun AddNestScreen(
             Modifier.fillMaxWidth().padding(horizontal = 15.dp).padding(top = 8.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (saveFailed) Text(s.saveFailed, color = c.risk, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            PrimaryButton(saveLabel, enabled = !saving) {
+            SaveFailure(form, s)
+            PrimaryButton(saveLabel, enabled = !form.locked) {
                 if (isViolation) {
-                    save({ onDone() }) {
+                    form.runNew({ onDone() }) {
                         repo.addViolation(
                             point = shownPoint,
                             kind = violationKind,
@@ -447,7 +432,7 @@ fun AddNestScreen(
                         )
                     }
                 } else if (markerType == MarkerType.TRASH) {
-                    save({ onDone() }) { repo.addSimpleMarker(MarkerType.TRASH, shownPoint, "") }
+                    form.runNew({ onDone() }) { repo.addSimpleMarker(MarkerType.TRASH, shownPoint, "") }
                 } else if (offBeachM != null) {
                     // Second gate, at the moment of saving: the warning above can be scrolled past.
                     beachSearchFailed = false
@@ -472,8 +457,8 @@ fun AddNestScreen(
                 actions = listOf(
                     DialogAction(s.dupAddTo.replace("%s", hit.nest.code), DialogStyle.PRIMARY) {
                         if (photoPath != null || noteText.isNotBlank()) {
-                            save(onNestSaved) {
-                                repo.saveUpdate(
+                            form.run({ onNestSaved(hit.nest.id) }) {
+                                repo.addUpdate(
                                     nestId = hit.nest.id,
                                     kind = UpdateKind.OBSERVATION,
                                     body = noteText.trim(),

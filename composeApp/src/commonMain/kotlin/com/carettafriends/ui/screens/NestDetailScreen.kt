@@ -43,6 +43,7 @@ import androidx.compose.ui.window.Dialog
 import com.carettafriends.content.AppStrings
 import com.carettafriends.content.appStrings
 import com.carettafriends.data.CarettaRepository
+import com.carettafriends.data.SaveOutcome
 import com.carettafriends.data.platformShareImage
 import com.carettafriends.data.platformSharePdf
 import com.carettafriends.data.MAX_BACKDATE_DAYS
@@ -68,6 +69,8 @@ import com.carettafriends.ui.components.SexRangeBar
 import com.carettafriends.ui.components.StatusPill
 import com.carettafriends.ui.components.TopBar
 import com.carettafriends.ui.PickedPhoto
+import com.carettafriends.ui.SaveFailure
+import com.carettafriends.ui.rememberFormSave
 import com.carettafriends.ui.rememberGalleryPicker
 import com.carettafriends.ui.theme.caretta
 import kotlinx.datetime.DatePeriod
@@ -335,11 +338,9 @@ fun NestDetailScreen(
             when (sheet) {
                 DetailSheet.UPDATE -> AddUpdateDialog(s = s, onDismiss = { sheet = DetailSheet.NONE }) { body, cond, photoPath, date ->
                     repo.addUpdate(n.id, UpdateKind.OBSERVATION, body, cond, obsDate = date, photoPath = photoPath)
-                    sheet = DetailSheet.NONE
                 }
                 DetailSheet.DATE -> EditFoundDateDialog(n.foundDate, s, onDismiss = { sheet = DetailSheet.NONE }) { d ->
                     repo.setFoundDate(n.id, d)
-                    sheet = DetailSheet.NONE
                 }
                 DetailSheet.NONE -> {}
             }
@@ -548,9 +549,12 @@ private enum class DetailSheet { NONE, UPDATE, DATE }
 private fun AddUpdateDialog(
     s: AppStrings,
     onDismiss: () -> Unit,
-    onSave: (body: String, condition: ObsCondition?, photoPath: String?, obsDate: LocalDate) -> Unit,
+    onSave: suspend (body: String, condition: ObsCondition?, photoPath: String?, obsDate: LocalDate) -> SaveOutcome,
 ) {
     val c = caretta
+    val form = rememberFormSave()
+    // Not while a save is running: its answer would have nowhere to appear.
+    val close = { if (!form.locked) onDismiss() }
     var body by remember { mutableStateOf("") }
     var condition by remember { mutableStateOf(ObsCondition.OK) }
     var photo by remember { mutableStateOf<PickedPhoto?>(null) }
@@ -559,9 +563,10 @@ private fun AddUpdateDialog(
     val obsDate = photo?.exifEpochMillis?.let { millis ->
         localDateOf(millis).coerceIn(today().minus(DatePeriod(days = MAX_BACKDATE_DAYS)), today())
     } ?: today()
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = close) {
         Surface(shape = RoundedCornerShape(20.dp), color = c.surface) {
-            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // Scrolls: with a photo and the failure message, Save would not fit on a small phone.
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(s.addUpdate, color = c.deep, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
                 // Photo (optional) — one add-update entity: a photo, a note, and/or a status change.
                 val p = photo
@@ -582,16 +587,18 @@ private fun AddUpdateDialog(
                 )
                 SectionLabel(s.condition)
                 ConditionPicker(condition, s) { condition = it }
+                SaveFailure(form, s)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text(s.cancel, color = c.muted) }
+                    TextButton(onClick = close, modifier = Modifier.weight(1f)) { Text(s.cancel, color = c.muted) }
                     // A status change alone (e.g. "hatched") is enough to save — no note/photo required,
                     // so witnessing a hatch is one tap: pick the condition → Save.
                     PrimaryButton(
                         s.save,
                         modifier = Modifier.weight(1f),
-                        enabled = body.isNotBlank() || photo != null || condition != ObsCondition.OK,
+                        enabled = !form.locked &&
+                            (body.isNotBlank() || photo != null || condition != ObsCondition.OK),
                     ) {
-                        onSave(body.trim(), condition, photo?.path, obsDate)
+                        form.run(onDismiss) { onSave(body.trim(), condition, photo?.path, obsDate) }
                     }
                 }
             }
@@ -600,10 +607,17 @@ private fun AddUpdateDialog(
 }
 
 @Composable
-private fun EditFoundDateDialog(initial: LocalDate, s: AppStrings, onDismiss: () -> Unit, onSave: (LocalDate) -> Unit) {
+private fun EditFoundDateDialog(
+    initial: LocalDate,
+    s: AppStrings,
+    onDismiss: () -> Unit,
+    onSave: suspend (LocalDate) -> SaveOutcome,
+) {
     val c = caretta
+    val form = rememberFormSave()
+    val close = { if (!form.locked) onDismiss() }
     var date by remember { mutableStateOf(initial) }
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = close) {
         Surface(shape = RoundedCornerShape(20.dp), color = c.surface) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(s.nestFoundDate, color = c.deep, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
@@ -612,9 +626,12 @@ private fun EditFoundDateDialog(initial: LocalDate, s: AppStrings, onDismiss: ()
                     color = c.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                 )
                 DateStepper(date, s) { date = it }
+                SaveFailure(form, s)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text(s.cancel, color = c.muted) }
-                    PrimaryButton(s.save, modifier = Modifier.weight(1f)) { onSave(date) }
+                    TextButton(onClick = close, modifier = Modifier.weight(1f)) { Text(s.cancel, color = c.muted) }
+                    PrimaryButton(s.save, modifier = Modifier.weight(1f), enabled = !form.locked) {
+                        form.run(onDismiss) { onSave(date) }
+                    }
                 }
             }
         }

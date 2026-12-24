@@ -223,6 +223,17 @@ private fun loadOrSeed(json: Json, store: FileStore): AppState {
     return state.copy(profile = state.profile.copy(language = systemLanguage()))
 }
 
+/** How a save the volunteer is waiting on ended. Only [SAVED] may close the form. */
+enum class SaveOutcome {
+    SAVED,
+
+    /** The phone couldn't write it, usually because it is out of space. */
+    NOT_WRITTEN,
+
+    /** The nest it belongs to was retired meanwhile, so there is nothing to add it to. */
+    NEST_GONE,
+}
+
 /** How long to wait before trying a failed background save again. */
 private const val SAVE_RETRY_MS = 5_000L
 
@@ -287,26 +298,38 @@ class CarettaRepository internal constructor(
     }
 
     /**
-     * Make a change the volunteer is waiting on: on disk first, visible second. False if the phone
-     * couldn't store it, and then the state is as if it had never been asked for.
+     * Make a change the volunteer is waiting on: on disk first, visible second. Anything but
+     * [SaveOutcome.SAVED] leaves the state as if it had never been asked for.
      *
-     * [change] may run more than once, so ids are made outside it. [onSaved] runs once, after
-     * success. The work outlives its caller: leaving the screen must not stop a save half-way.
+     * [change] may run more than once, so ids are made outside it; null from it means the nest it
+     * edits is gone. [onSaved] runs once, after success. The work outlives its caller: leaving the
+     * screen must not stop a save half-way.
      */
-    private suspend fun commit(change: (AppState) -> AppState, onSaved: () -> Unit): Boolean =
+    private suspend fun commit(change: (AppState) -> AppState?, onSaved: () -> Unit): SaveOutcome =
         scope.async {
-            saveLock.withLock { writeThenPublish(change) }.also { if (it) onSaved() }
+            saveLock.withLock { writeThenPublish(change) }.also { if (it == SaveOutcome.SAVED) onSaved() }
         }.await()
 
-    private fun writeThenPublish(change: (AppState) -> AppState): Boolean {
+    /** [commit] for an edit of one nest, which then syncs. */
+    private suspend fun commitNest(
+        nestId: String,
+        onSaved: () -> Unit = {},
+        transform: (Nest) -> Nest,
+    ): SaveOutcome =
+        commit({ s -> s.nest(nestId)?.let { s.withNest(nestId, transform) } }) {
+            _state.value.nest(nestId)?.let { syncNest(it) }
+            onSaved()
+        }
+
+    private fun writeThenPublish(change: (AppState) -> AppState?): SaveOutcome {
         while (true) {
             val before = _state.value
-            val after = change(before)
-            if (!write(after)) return false
+            val after = change(before) ?: return SaveOutcome.NEST_GONE
+            if (!write(after)) return SaveOutcome.NOT_WRITTEN
             // Something else changed the state during the write: redo the change on top of that.
             if (_state.compareAndSet(before, after)) {
                 saved = after
-                return true
+                return SaveOutcome.SAVED
             }
         }
     }
@@ -773,7 +796,7 @@ class CarettaRepository internal constructor(
             foundByUserId = owner,
             updatedAtMillis = now,
         )
-        val saved = commit({ it.copy(nests = it.nests + nest.copy(code = nextNestCode(it.nests))) }) {
+        val outcome = commit({ it.copy(nests = it.nests + nest.copy(code = nextNestCode(it.nests))) }) {
             _state.value.nest(id)?.let { syncNest(it) }
             track(
                 "nest_recorded",
@@ -801,7 +824,7 @@ class CarettaRepository internal constructor(
                 }
             }
         }
-        return if (saved) id else null
+        return if (outcome == SaveOutcome.SAVED) id else null
     }
 
     /**
@@ -874,16 +897,16 @@ class CarettaRepository internal constructor(
     }
 
     private suspend fun saveMarker(marker: SimpleMarker): String? {
-        val saved = commit({ it.copy(markers = it.markers + marker) }) {
+        val outcome = commit({ it.copy(markers = it.markers + marker) }) {
             scope.launch { auth.ensureSession(); runCatching { cloud.pushMarker(marker, auth.currentUserId()) } }
         }
-        return if (saved) marker.id else null
+        return if (outcome == SaveOutcome.SAVED) marker.id else null
     }
 
     /** Append a timeline entry. [obsDate] back-dates it (word-of-mouth / gallery-EXIF photo from the past);
      *  when it equals today it stays a live "Today" entry. [photoPath] attaches a photo, which also joins the
      *  nest's photo history. */
-    fun addUpdate(
+    suspend fun addUpdate(
         nestId: String,
         kind: UpdateKind,
         body: String,
@@ -891,28 +914,11 @@ class CarettaRepository internal constructor(
         obsDate: LocalDate? = null,
         photoPath: String? = null,
         photoHash: String? = null,
-    ) {
-        update(nestId, observation(kind, body, condition, obsDate, photoPath, photoHash))
-        if (photoPath != null) scope.launch { runCatching { uploadPendingPhotos() } }
-    }
-
-    /** [addUpdate] for a form that closes on success: returns [nestId] once the entry is on disk, or
-     *  null if it couldn't be stored (or the nest was retired meanwhile). */
-    suspend fun saveUpdate(
-        nestId: String,
-        kind: UpdateKind,
-        body: String,
-        obsDate: LocalDate? = null,
-        photoPath: String? = null,
-        photoHash: String? = null,
-    ): String? {
-        val change = observation(kind, body, null, obsDate, photoPath, photoHash)
-        val saved = commit({ it.withNest(nestId, change) }) {
-            _state.value.nest(nestId)?.let { syncNest(it) }
-            if (photoPath != null) scope.launch { runCatching { uploadPendingPhotos() } }
-        }
-        return nestId.takeIf { saved && _state.value.nest(nestId) != null }
-    }
+    ): SaveOutcome = commitNest(
+        nestId,
+        onSaved = { if (photoPath != null) scope.launch { runCatching { uploadPendingPhotos() } } },
+        transform = observation(kind, body, condition, obsDate, photoPath, photoHash),
+    )
 
     /** One observation as a change to a nest. The entry and its ids are made here, once, so the
      *  returned function can be applied again if the state moved underneath it. */
@@ -947,24 +953,24 @@ class CarettaRepository internal constructor(
 
     /** Back-date a nest's found date — admin knows from word-of-mouth it was found earlier ("3 days ago")
      *  but the photo only arrived now. Clamped to [today-[MAX_BACKDATE_DAYS], today] to block bogus far-past dates. */
-    fun setFoundDate(nestId: String, date: LocalDate) {
+    suspend fun setFoundDate(nestId: String, date: LocalDate): SaveOutcome {
         val clamped = date.coerceIn(today().minus(DatePeriod(days = MAX_BACKDATE_DAYS)), today())
-        update(nestId) { it.copy(foundDate = clamped) }
+        return commitNest(nestId) { it.copy(foundDate = clamped) }
     }
 
-    fun setStatus(nestId: String, status: NestStatus, comment: String = "") {
+    suspend fun setStatus(nestId: String, status: NestStatus, comment: String = ""): SaveOutcome {
         val entry = newUpdate(UpdateKind.STATUS_CHANGE, comment, newStatus = status)
-        update(nestId) { n -> n.copy(status = status, updates = n.updates + entry) }
+        return commitNest(nestId) { n -> n.copy(status = status, updates = n.updates + entry) }
     }
 
-    fun setExcavation(nestId: String, exc: Excavation) {
-        val entry = newUpdate(UpdateKind.EXCAVATED, "Excavated · ${exc.hatchSuccessPct ?: 0}% hatch success")
-        update(nestId) { n ->
-            n.copy(status = NestStatus.EXCAVATED, excavation = exc, updates = n.updates + entry)
-        }
+    suspend fun setExcavation(nestId: String, exc: Excavation): SaveOutcome {
         // No running total to maintain: every screen that shows "hatchlings reached the sea" sums
         // it from the nests themselves. A counter incremented here drifted from that sum on the
         // first nest that arrived already excavated from another phone.
+        val entry = newUpdate(UpdateKind.EXCAVATED, "Excavated · ${exc.hatchSuccessPct ?: 0}% hatch success")
+        return commitNest(nestId) { n ->
+            n.copy(status = NestStatus.EXCAVATED, excavation = exc, updates = n.updates + entry)
+        }
     }
 
     /** Save a recorded patrol (GPS track). Stays ON-DEVICE ONLY until [publishPatrol] — no live sharing. */
@@ -1001,6 +1007,8 @@ class CarettaRepository internal constructor(
     private fun AppState.withNest(nestId: String, transform: (Nest) -> Nest): AppState =
         copy(nests = nests.map { if (it.id == nestId) transform(it).copy(updatedAtMillis = nowMillis()) else it })
 
+    /** A background change to a nest (weather, photo uploaded): nobody waits for it, and the saver
+     *  retries. What a volunteer enters goes through [commitNest]. */
     private fun update(nestId: String, transform: (Nest) -> Nest) {
         _state.updateAndGet { it.withNest(nestId, transform) }.nest(nestId)?.let { syncNest(it) }
     }

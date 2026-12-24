@@ -1,12 +1,16 @@
 package com.carettafriends.data
 
 import com.carettafriends.content.appStrings
+import com.carettafriends.domain.Excavation
 import com.carettafriends.domain.MarkerType
+import com.carettafriends.domain.NestStatus
 import com.carettafriends.domain.UpdateKind
 import com.carettafriends.domain.ViolationKind
 import com.carettafriends.domain.Visibility
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.DatePeriod
+import kotlinx.datetime.minus
 import okio.FileSystem
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -47,7 +51,6 @@ class RepositorySaveTest {
         assertNull(repo.recordCrawl())
         assertNull(repo.addSimpleMarker(MarkerType.TRASH, TEST_POINT, ""))
         assertNull(repo.addViolation(TEST_POINT, ViolationKind.TENT, "", Visibility.PRIVATE, anonymous = true))
-        assertNull(repo.saveUpdate("old", UpdateKind.OBSERVATION, "seen"))
 
         // Nothing half-exists: a second tap on Save must not end up as two records.
         assertEquals(listOf("old"), repo.state.value.nests.map { it.id })
@@ -59,9 +62,46 @@ class RepositorySaveTest {
         phone.disk.full = false
         val id = assertNotNull(repo.recordCrawl())
         assertNotNull(phone.stateOnDisk()?.nest(id))
-        assertNotNull(repo.saveUpdate("old", UpdateKind.OBSERVATION, "seen"))
-        assertEquals("seen", phone.stateOnDisk()?.nest("old")?.updates?.single()?.body)
-        assertNull(repo.saveUpdate("gone", UpdateKind.OBSERVATION, "seen"), "no such nest to add to")
+    }
+
+    /** The observation, the excavation, the status and the found date, each on a full phone and again
+     *  once there is room. */
+    @Test
+    fun a_full_phone_refuses_every_edit_of_a_nest_and_says_so() = runBlocking<Unit> {
+        val before = crawl("old", "GZP-7")
+        phone.install(installedState(listOf(before)))
+        val repo = phone.launch()
+        val yesterday = today().minus(DatePeriod(days = 1))
+        val edits = listOf<suspend (String) -> SaveOutcome>(
+            { repo.addUpdate(it, UpdateKind.OBSERVATION, "seen") },
+            { repo.setFoundDate(it, yesterday) },
+            { repo.setStatus(it, NestStatus.LOST) },
+            { repo.setExcavation(it, Excavation(shells = 80, unhatched = 5)) },
+        )
+        phone.disk.full = true
+        edits.forEachIndexed { i, edit ->
+            assertEquals(SaveOutcome.NOT_WRITTEN, edit("old"), "edit $i")
+            assertEquals(before, repo.state.value.nest("old"), "edit $i shows as recorded but isn't stored")
+        }
+        assertFalse(phone.cloud.pushedNests.isCompleted, "a refused edit was uploaded")
+        assertEquals(before, phone.stateOnDisk()?.nest("old"))
+
+        phone.disk.full = false
+        edits.forEachIndexed { i, edit ->
+            assertEquals(SaveOutcome.SAVED, edit("old"), "edit $i")
+            assertEquals(repo.state.value.nest("old"), phone.stateOnDisk()?.nest("old"), "edit $i isn't on disk")
+        }
+        val stored = assertNotNull(phone.stateOnDisk()?.nest("old"))
+        assertEquals(80, stored.excavation?.shells)
+        assertEquals(yesterday, stored.foundDate)
+        // Once each: the refused attempts left nothing behind.
+        assertEquals(
+            listOf(UpdateKind.OBSERVATION, UpdateKind.STATUS_CHANGE, UpdateKind.EXCAVATED),
+            stored.updates.map { it.kind },
+        )
+
+        // A nest retired by sync is not a full phone, and the volunteer is not told it is.
+        edits.forEachIndexed { i, edit -> assertEquals(SaveOutcome.NEST_GONE, edit("gone"), "edit $i") }
     }
 
     /** With no previous copy it falls back to the seed instead; [FileStoreTest] covers that, because
@@ -103,7 +143,8 @@ class RepositorySaveTest {
     }
 
     @Test
-    fun the_failure_message_exists_in_every_language() {
-        assertEquals(3, listOf("en", "ru", "tr").map { appStrings(it).saveFailed }.toSet().size)
+    fun the_failure_messages_exist_in_every_language() {
+        val messages = listOf("en", "ru", "tr").map { appStrings(it) }.flatMap { listOf(it.saveFailed, it.saveNestGone) }
+        assertEquals(6, messages.toSet().size)
     }
 }

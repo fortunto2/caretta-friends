@@ -41,6 +41,8 @@ import com.carettafriends.data.today
 import com.carettafriends.domain.Community
 import com.carettafriends.domain.Excavation
 import com.carettafriends.domain.Nest
+import com.carettafriends.ui.SaveFailure
+import com.carettafriends.ui.rememberFormSave
 import com.carettafriends.ui.components.GhostButton
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.minus
@@ -65,6 +67,7 @@ fun ExcavationScreen(nest: Nest, repo: CarettaRepository, lang: String, onBack: 
     var inNest by remember { mutableStateOf(seed?.inNest ?: 0) }
     var helpedOut by remember { mutableStateOf(seed?.helpedOut ?: 0) }
     var celebrating by remember { mutableStateOf(false) }
+    val form = rememberFormSave()
     // Official record fields (tutanak): who did it (defaults to the person filling this in) + the date.
     var team by remember { mutableStateOf(seed?.team?.ifBlank { null } ?: repo.state.value.profile.displayName) }
     var excDate by remember { mutableStateOf(seed?.excavatedOn ?: today()) }
@@ -176,9 +179,9 @@ fun ExcavationScreen(nest: Nest, repo: CarettaRepository, lang: String, onBack: 
                 platformSharePdf("caretta_${nest.code}", title, lines)
             }
 
-            PrimaryButton(s.excFinish) {
-                repo.setExcavation(nest.id, exc)
-                celebrating = true
+            SaveFailure(form, s)
+            PrimaryButton(s.excFinish, enabled = !form.locked) {
+                form.run({ celebrating = true }) { repo.setExcavation(nest.id, exc) }
             }
         }
     }
