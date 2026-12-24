@@ -275,7 +275,8 @@ data class Nest(
      *  name and defaults to the same "Volunteer" on every install, so it can't identify anyone —
      *  this is what "my nests" is filtered by. Null on rows recorded before this field existed. */
     val foundByUserId: String? = null,
-    /** Client-side change clock for last-write-wins merge (scalars LWW, timeline union). Server has its own updated_at. */
+    /** When a volunteer last changed this nest, by the phone's clock. It decides between two changes of
+     *  the same thing in `mergeNest`; weather and photo uploads don't move it. */
     val updatedAtMillis: Long = 0L,
 )
 
