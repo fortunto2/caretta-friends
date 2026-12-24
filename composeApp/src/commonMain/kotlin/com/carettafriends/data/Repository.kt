@@ -407,7 +407,9 @@ class CarettaRepository internal constructor(
             val known = auth.currentUserId() != null
             _state.update { s ->
                 val nests = repairTimestamps(mergeNests(s.nests + s.hiddenNests, remoteNests)).filterNot { it.id in goneNests }
-                val (hidden, shown) = nests.partition { known && s.looksForeign(it, store) }
+                // With no uid nobody can tell whose a nest is: then everything stays where it was.
+                val before = s.hiddenNests.map { it.id }.toSet()
+                val (hidden, shown) = nests.partition { if (known) s.looksForeign(it, store) else it.id in before }
                 s.copy(
                     // Normalize again: the cloud may still hold ghosts we can't delete via RLS, so keep them
                     // off the map here (remote-wins merge would otherwise reintroduce them).

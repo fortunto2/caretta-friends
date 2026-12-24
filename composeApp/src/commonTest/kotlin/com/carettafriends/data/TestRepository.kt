@@ -31,7 +31,8 @@ internal val testJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 internal val TEST_POINT = GeoPoint(1.234567, 2.345678)
 
 /** One phone: a private directory and a repository with no network behind it. */
-internal class TestPhone(val cloud: FakeCloud = FakeCloud(), private val uid: String? = "test-user") {
+internal class TestPhone(val cloud: FakeCloud = FakeCloud(), uid: String? = "test-user", renewed: String? = uid) {
+    val auth = FakeAuth(uid, renewed)
     val dir: Path = (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "caretta-${newUuid()}")
         .also { FileSystem.SYSTEM.createDirectories(it) }
     val disk = FaultyFileSystem(FileSystem.SYSTEM)
@@ -45,7 +46,7 @@ internal class TestPhone(val cloud: FakeCloud = FakeCloud(), private val uid: St
     suspend fun launch(): CarettaRepository {
         val repo = CarettaRepository(
             store = store,
-            auth = FakeAuth(uid),
+            auth = auth,
             cloud = cloud,
             photos = NoPhotos,
             airQuality = null,
@@ -121,6 +122,7 @@ internal suspend fun eventually(what: String, check: suspend () -> Boolean) = tr
 internal class FakeCloud(
     private val remoteNests: List<Nest> = emptyList(),
     private val free: Set<String> = emptySet(),
+    private val gone: Set<String> = emptySet(),
 ) : CloudBackend {
     private val claimed = MutableStateFlow(emptyList<Nest>())
     val online = CompletableDeferred<Unit>()
@@ -142,11 +144,17 @@ internal class FakeCloud(
     }
     override suspend fun pullNests(): List<Nest> = remoteNests + claimed.value
     override suspend fun pullMarkers(): List<SimpleMarker> = emptyList()
-    override suspend fun pullDeletedIds(table: String): Set<String> = emptySet()
+    override suspend fun pullDeletedIds(table: String): Set<String> = gone
 }
 
-private class FakeAuth(private val uid: String?) : AuthBackend {
-    override suspend fun ensureSession(): AuthSession? = null
+/** Signed in as [uid]; [renewed] is who we are once a session has been asked for. */
+internal class FakeAuth(var uid: String?, private val renewed: String?) : AuthBackend {
+    private var asked = false
+    override suspend fun ensureSession(): AuthSession? {
+        if (!asked) uid = renewed
+        asked = true
+        return null
+    }
     override fun currentUserId(): String? = uid
     override suspend fun accessToken(): String? = null
     override fun currentEmail(): String? = null

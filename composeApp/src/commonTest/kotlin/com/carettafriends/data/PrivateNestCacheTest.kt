@@ -7,6 +7,7 @@ import com.carettafriends.domain.PhotoSource
 import com.carettafriends.domain.UpdateKind
 import com.carettafriends.domain.Visibility
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import okio.FileSystem
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -23,14 +24,21 @@ class PrivateNestCacheTest {
     private fun private(id: String) = crawl(id, id).copy(visibility = Visibility.PRIVATE)
 
     /** Open the app on [state] and let one whole sync through. "synced" is the last nest to arrive. */
-    private suspend fun synced(state: AppState, cloud: FakeCloud = FakeCloud(listOf(crawl("synced", "S"))), uid: String? = "test-user"): Pair<TestPhone, CarettaRepository> {
-        val phone = TestPhone(cloud, uid).also { phones += it }
+    private suspend fun synced(
+        state: AppState,
+        cloud: FakeCloud = FakeCloud(listOf(crawl("synced", "S"))),
+        uid: String? = "test-user",
+        renewed: String? = uid,
+    ): Pair<TestPhone, CarettaRepository> {
+        val phone = TestPhone(cloud, uid, renewed).also { phones += it }
         phone.install(state)
         val repo = phone.launch()
         cloud.online.complete(Unit)
         eventually("sync merged") { repo.state.value.nests.any { it.id == "synced" } }
         return phone to repo
     }
+
+    private fun entry(uid: String?, name: String = "you") = listOf(NestUpdate("u", UpdateKind.COMMENT, author = name, authorUserId = uid))
 
     private fun CarettaRepository.shown() = state.value.nests.map { it.id }.filter { it != "synced" }
     private fun CarettaRepository.hidden() = state.value.hiddenNests.map { it.id }
@@ -40,6 +48,13 @@ class PrivateNestCacheTest {
         val (phone, repo) = synced(installedState(listOf(private("theirs"), crawl("public", "P"))))
         assertEquals(listOf("public"), repo.shown())
         eventually("it is still in the file") { phone.stateOnDisk()?.hiddenNests?.map { it.id } == listOf("theirs") }
+    }
+
+    @Test
+    fun it_is_hidden_even_if_its_finder_had_no_uid_when_recording() = runBlocking {
+        val theirs = private("theirs").copy(foundBy = "Someone", updates = entry(null, "Someone"))
+        val (_, repo) = synced(installedState(listOf(theirs)))
+        assertEquals(listOf("theirs"), repo.hidden())
     }
 
     @Test
@@ -53,13 +68,12 @@ class PrivateNestCacheTest {
     fun whatever_may_be_ours_stays_visible() = runBlocking {
         val taken = FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "caretta-${newUuid()}.jpg"
         FileSystem.SYSTEM.write(taken) { writeUtf8("x") }
-        fun entry(author: String?) = listOf(NestUpdate("u", UpdateKind.COMMENT, authorUserId = author))
         val ours = listOf(
             private("mine").copy(foundByUserId = "test-user"),
             private("unknown-finder").copy(foundByUserId = null),
             private("photographed-here").copy(photos = listOf(PhotoRef("ph", PhotoSource.CAMERA, localUri = taken.toString()))),
             private("observed").copy(updates = entry("test-user")),
-            private("observed-before-any-uid").copy(updates = entry(null)),
+            private("observed-before-any-uid").copy(updates = entry(null, "Our earlier name")),
             private("observed-under-a-lost-uid").copy(updates = entry("lost-uid")),
             private("signed-with-our-name").copy(foundBy = "Tester"),
         )
@@ -70,9 +84,10 @@ class PrivateNestCacheTest {
 
     @Test
     fun without_an_account_nothing_is_hidden() = runBlocking {
-        val state = installedState(listOf(private("whose?")))
+        val state = installedState(listOf(private("whose?"))).copy(hiddenNests = listOf(private("theirs")))
         val (_, repo) = synced(state.copy(profile = state.profile.copy(userId = "earlier-me")), uid = null)
         assertEquals(listOf("whose?"), repo.shown())
+        assertEquals(listOf("theirs"), repo.hidden())   // and nothing hidden is shown again
     }
 
     @Test
@@ -105,5 +120,43 @@ class PrivateNestCacheTest {
         val (_, repo) = synced(state.copy(profile = state.profile.copy(userId = "earlier-me")))
         assertEquals(listOf("mine"), repo.shown())
         assertTrue("earlier-me" in repo.state.value.myUserIds)
+    }
+
+    @Test
+    fun a_uid_replaced_at_start_is_noted_first() = runBlocking {
+        val state = installedState(listOf(private("mine").copy(foundByUserId = "expired")))
+        val (_, repo) = synced(state, uid = "expired", renewed = "test-user")
+        assertEquals(listOf("mine"), repo.shown())
+    }
+
+    @Test
+    fun the_uid_a_nest_is_recorded_under_is_noted_with_it() = runBlocking {
+        val (phone, repo) = synced(installedState())
+        phone.auth.uid = "changed-meanwhile"
+        repo.recordCrawl()
+        assertTrue("changed-meanwhile" in repo.state.value.myUserIds)
+    }
+
+    @Test
+    fun a_hidden_nest_keeps_its_code_to_itself() = runBlocking {
+        val (_, repo) = synced(installedState().copy(hiddenNests = listOf(private("theirs").copy(code = "GZP-7"))))
+        val id = repo.recordCrawl()
+        assertEquals("GZP-8", repo.state.value.nest(id!!)?.code)
+    }
+
+    @Test
+    fun a_hidden_nest_retired_by_an_admin_is_gone() = runBlocking {
+        val cloud = FakeCloud(listOf(crawl("synced", "S")), gone = setOf("theirs"))
+        val (_, repo) = synced(installedState().copy(hiddenNests = listOf(private("theirs"))), cloud)
+        assertEquals(emptyList(), repo.hidden())
+    }
+
+    @Test
+    fun a_file_from_an_earlier_version_still_loads() = runBlocking {
+        val phone = TestPhone().also { phones += it }
+        val old = testJson.encodeToString(installedState(listOf(crawl("public", "P")))).replace("\"hiddenNests\":[],", "")
+        assertTrue("hiddenNests" !in old)
+        FileSystem.SYSTEM.write(phone.dir / INSTALLED_STATE_FILE) { writeUtf8(old) }
+        assertEquals(listOf("public"), phone.launch().shown())
     }
 }
