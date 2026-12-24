@@ -14,6 +14,8 @@ import com.carettafriends.domain.SimpleMarker
 import com.carettafriends.domain.Visibility
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -29,7 +31,7 @@ internal val testJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 internal val TEST_POINT = GeoPoint(1.234567, 2.345678)
 
 /** One phone: a private directory and a repository with no network behind it. */
-internal class TestPhone(val cloud: FakeCloud = FakeCloud()) {
+internal class TestPhone(val cloud: FakeCloud = FakeCloud(), private val uid: String? = "test-user") {
     val dir: Path = (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "caretta-${newUuid()}")
         .also { FileSystem.SYSTEM.createDirectories(it) }
     val disk = FaultyFileSystem(FileSystem.SYSTEM)
@@ -43,7 +45,7 @@ internal class TestPhone(val cloud: FakeCloud = FakeCloud()) {
     suspend fun launch(): CarettaRepository {
         val repo = CarettaRepository(
             store = store,
-            auth = FakeAuth(),
+            auth = FakeAuth(uid),
             cloud = cloud,
             photos = NoPhotos,
             airQuality = null,
@@ -114,8 +116,13 @@ internal suspend fun eventually(what: String, check: suspend () -> Boolean) = tr
     throw AssertionError("never happened: $what")
 }
 
-/** Remembers what was pushed; pulls wait until [online] is completed. */
-internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : CloudBackend {
+/** Remembers what was pushed; pulls wait until [online] is completed. A pushed nest whose id is in
+ *  [free] has no owner on the server yet, so it becomes ours and is sent back. */
+internal class FakeCloud(
+    private val remoteNests: List<Nest> = emptyList(),
+    private val free: Set<String> = emptySet(),
+) : CloudBackend {
+    private val claimed = MutableStateFlow(emptyList<Nest>())
     val online = CompletableDeferred<Unit>()
     val reached = CompletableDeferred<Unit>()
     val pushedNests = CompletableDeferred<Nest>()
@@ -124,6 +131,7 @@ internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : Cl
     override suspend fun pushBeach(beach: Beach) = Unit
     override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String?) {
         pushedNests.complete(nest)
+        if (nest.id in free) claimed.update { it + nest.copy(foundByUserId = ownerId) }
     }
     override suspend fun pushMarker(marker: SimpleMarker, ownerId: String?) = Unit
     override suspend fun pushPatrol(patrol: Patrol, ownerId: String?) = Unit
@@ -132,14 +140,14 @@ internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : Cl
         online.await()
         return emptyList()
     }
-    override suspend fun pullNests(): List<Nest> = remoteNests
+    override suspend fun pullNests(): List<Nest> = remoteNests + claimed.value
     override suspend fun pullMarkers(): List<SimpleMarker> = emptyList()
     override suspend fun pullDeletedIds(table: String): Set<String> = emptySet()
 }
 
-private class FakeAuth : AuthBackend {
+private class FakeAuth(private val uid: String?) : AuthBackend {
     override suspend fun ensureSession(): AuthSession? = null
-    override fun currentUserId(): String = "test-user"
+    override fun currentUserId(): String? = uid
     override suspend fun accessToken(): String? = null
     override fun currentEmail(): String? = null
     override suspend fun linkEmail(email: String, password: String) = AuthOutcome(false)

@@ -54,7 +54,6 @@ import kotlinx.datetime.Clock
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.Instant
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.daysUntil
@@ -176,28 +175,6 @@ internal fun nextNestCode(nests: List<Nest>, prefix: String = "GZP"): String {
  */
 // Bumped to v2 to drop the old demo-seeded local state (pre-launch, no real data yet) → clean start.
 internal const val STATE_FILE = "caretta_state_v2.json"
-
-/**
- * Give every timeline entry a real timestamp.
- *
- * Entries written before 2026-08 got `createdEpochMillis = 0`: the activity feed sorts on it and
- * filters time ranges by it, so a nest you had just logged sank below everything else and vanished
- * entirely under Today/Week/Month. Backfill from the date the entry actually refers to (its
- * back-date, else the nest's found date) at midday, spaced a second apart to keep their order.
- */
-private fun repairTimestamps(nests: List<Nest>): List<Nest> = nests.map { n ->
-    if (n.updates.none { it.createdEpochMillis <= 0L }) return@map n
-    n.copy(
-        updates = n.updates.mapIndexed { i, u ->
-            if (u.createdEpochMillis > 0L) u
-            else u.copy(
-                createdEpochMillis = (u.obsDate ?: n.foundDate)
-                    .atStartOfDayIn(TimeZone.currentSystemDefault())
-                    .toEpochMilliseconds() + 12 * 3600 * 1000L + i * 1000L,
-            )
-        },
-    )
-}
 
 private fun loadOrSeed(json: Json, store: FileStore): AppState {
     val loaded = store.readLatest(STATE_FILE) { json.decodeFromString<AppState>(it) }
@@ -364,6 +341,7 @@ class CarettaRepository internal constructor(
 
     private suspend fun syncOnStart() {
         // Anonymous sign-in on first run → stable owner_id + RLS-scoped, attributable writes.
+        rememberMe()   // before a session that can't be refreshed is replaced by a new uid
         auth.ensureSession()
         val signedInAs = auth.currentEmail()
         _state.update { it.copy(accountEmail = signedInAs) }
@@ -407,6 +385,10 @@ class CarettaRepository internal constructor(
         local.nests
             .filter { it.foundByUserId == null || it.foundByUserId in local.myUserIds }
             .forEach { runCatching { cloud.pushNest(it, cid, owner) } }
+        // These look like somebody else's, but one could be ours, recorded under a uid this phone never
+        // noted down and never sent. The server refuses the former and hands the latter back as ours.
+        (local.hiddenNests + local.nests.filter { local.looksForeign(it, store) })
+            .forEach { runCatching { cloud.pushNest(it, cid, owner) } }
         local.markers.forEach { runCatching { cloud.pushMarker(it, owner) } }
         // Only PUBLISHED patrols sync — unpublished walks stay on-device (no live-location sharing).
         local.patrols.filter { it.published }.forEach { runCatching { cloud.pushPatrol(it, owner) } }
@@ -422,12 +404,16 @@ class CarettaRepository internal constructor(
             val goneNests = runCatching { cloud.pullDeletedIds("nests") }.getOrDefault(emptySet())
             val goneMarkers = runCatching { cloud.pullDeletedIds("markers") }.getOrDefault(emptySet())
             val gonePatrols = runCatching { cloud.pullDeletedIds("patrols") }.getOrDefault(emptySet())
+            val known = auth.currentUserId() != null
             _state.update { s ->
+                val nests = repairTimestamps(mergeNests(s.nests + s.hiddenNests, remoteNests)).filterNot { it.id in goneNests }
+                val (hidden, shown) = nests.partition { known && s.looksForeign(it, store) }
                 s.copy(
                     // Normalize again: the cloud may still hold ghosts we can't delete via RLS, so keep them
                     // off the map here (remote-wins merge would otherwise reintroduce them).
                     beaches = normalizeBeaches(mergeById(s.beaches, remoteBeaches) { it.id }, cid),
-                    nests = repairTimestamps(mergeNests(s.nests, remoteNests)).filterNot { it.id in goneNests },
+                    nests = shown,
+                    hiddenNests = hidden,
                     markers = mergeById(s.markers, remoteMarkers) { it.id }.filterNot { it.id in goneMarkers },
                     patrols = s.patrols.filterNot { it.id in gonePatrols },
                 )
@@ -521,28 +507,13 @@ class CarettaRepository internal constructor(
             .distinctBy { it.id }
     }
 
-    /** Nest merge: scalars last-write-wins by updatedAtMillis, timeline UNIONed by update id.
-     *  This is the fix for the old "remote clobbers local" bug — two volunteers adding observations
-     *  offline to the same nest no longer lose each other's entries. */
-    private fun mergeNests(local: List<Nest>, remote: List<Nest>): List<Nest> {
-        val byId = local.associateBy { it.id }.toMutableMap()
-        for (r in remote) byId[r.id] = byId[r.id]?.let { mergeNest(it, r) } ?: r
-        return byId.values.toList()
-    }
-
-    private fun mergeNest(local: Nest, remote: Nest): Nest {
-        val updates = (local.updates + remote.updates).distinctBy { it.id }.sortedBy { it.createdEpochMillis }
-        val base = if (remote.updatedAtMillis >= local.updatedAtMillis) remote else local
-        return base.copy(updates = updates)
-    }
-
     /** Record the current auth uid as mine. Kept as a SET: an anonymous volunteer who later saves
      *  their account under an email (or signs into another one) must keep the nests already logged
      *  under the previous uid. This is what "my nests" is filtered by. */
     private fun rememberMe() {
         val uid = auth.currentUserId() ?: return
         _state.update { s ->
-            s.copy(profile = s.profile.copy(userId = uid, knownUserIds = s.profile.knownUserIds + uid))
+            s.copy(profile = s.profile.copy(userId = uid, knownUserIds = s.myUserIds + uid))
         }
     }
 
@@ -801,7 +772,13 @@ class CarettaRepository internal constructor(
             foundByUserId = owner,
             updatedAtMillis = now,
         )
-        val outcome = commit({ it.copy(nests = it.nests + nest.copy(code = nextNestCode(it.nests))) }) {
+        val outcome = commit({
+            it.copy(
+                nests = it.nests + nest.copy(code = nextNestCode(it.nests + it.hiddenNests)),
+                // The uid may be newer than the last sync, which is what notes ours down.
+                profile = it.profile.copy(knownUserIds = it.profile.knownUserIds + setOfNotNull(owner)),
+            )
+        }) {
             _state.value.nest(id)?.let { syncNest(it) }
             track(
                 "nest_recorded",
