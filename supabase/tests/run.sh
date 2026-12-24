@@ -1,0 +1,58 @@
+#!/bin/bash
+# Applies the migrations to a throwaway local Postgres and tests who can read private nests.
+# Never talks to Supabase. Needs a Postgres server that has PostGIS and moddatetime:
+#   brew install postgresql@18 postgis && supabase/tests/run.sh      (or PG_BIN=<dir with initdb>)
+# The same checks also run without 0011 and must fail there, so a green run proves they can go red.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Homebrew's current PostGIS is built for 17 and 18 only.
+if [ -z "${PG_BIN:-}" ]; then
+    for v in 18 17; do
+        d=$(brew --prefix)/opt/postgresql@$v/bin
+        [ -x "$d/initdb" ] && PG_BIN=$d && break
+    done
+fi
+[ -x "${PG_BIN:-}/initdb" ] || { echo "no Postgres 17 or 18 found, set PG_BIN" >&2; exit 2; }
+
+# A short path: a unix socket path is limited to 103 characters.
+tmp=$(mktemp -d /tmp/caretta-rls.XXXXXX)
+cleanup() {
+    "$PG_BIN/pg_ctl" -D "$tmp/data" -m immediate stop >/dev/null 2>&1 || true
+    if command -v trash >/dev/null; then trash "$tmp"; else rm -rf "$tmp"; fi
+}
+trap cleanup EXIT
+
+unset PGHOST PGPORT PGUSER PGDATABASE PGPASSWORD PGSERVICE PGOPTIONS
+export LC_ALL=C
+"$PG_BIN/initdb" -D "$tmp/data" -U postgres -A trust -E UTF8 --no-sync >"$tmp/initdb.log"
+"$PG_BIN/pg_ctl" -D "$tmp/data" -l "$tmp/server.log" -t 300 -w \
+    -o "-c listen_addresses='' -c unix_socket_directories='$tmp' -c fsync=off -c wal_level=logical" start >/dev/null \
+    || { cat "$tmp/server.log" >&2; exit 2; }
+
+sql() { PGOPTIONS='-c client_min_messages=warning' "$PG_BIN/psql" -X -q -h "$tmp" -U postgres -v ON_ERROR_STOP=1 "$@"; }
+
+# "before" stops ahead of 0011; "after" is a copy of it with the rest applied, twice to prove 0011 re-runs.
+sql -d postgres -c 'create database before'
+sql -d before -f tests/supabase_stub.sql
+for f in migrations/*.sql; do if [[ $(basename "$f") < 0011 ]]; then sql -d before -f "$f"; fi; done
+# A private row from before 0011, with the statistics autovacuum would have collected on it.
+for t in nests markers; do
+    sql -d before -c "insert into $t (id, lat, lng, payload) values ('early', 12, 20, '{\"visibility\":\"PRIVATE\"}')" \
+        -c "analyze $t"
+done
+sql -d postgres -c 'create database after template before'
+for f in migrations/*.sql; do if [[ $(basename "$f") > 0011 ]]; then sql -d after -f "$f"; fi; done
+sql -d after -f migrations/0011_private_nest_reads.sql
+
+echo "== without 0011: the checks must fail"
+if sql -d before -f tests/private_reads_test.sql >"$tmp/before.log" 2>&1; then
+    cat "$tmp/before.log"; echo "the test passes without the migration, so it proves nothing" >&2; exit 1
+fi
+# Only failed checks count as red, not a broken script.
+grep -q 'checks failed' "$tmp/before.log" || { cat "$tmp/before.log" >&2; exit 1; }
+grep -E '^FAIL|checks failed' "$tmp/before.log"
+
+echo "== with every migration: the checks must pass"
+sql -d after -f tests/private_reads_test.sql
+echo PASS
