@@ -36,11 +36,13 @@ import com.carettafriends.domain.Visibility
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -170,7 +172,7 @@ internal fun nextNestCode(nests: List<Nest>, prefix: String = "GZP"): String {
  * V1 storage is in memory + seed; SQLDelight / Supabase sync slot in behind this API (V2).
  */
 // Bumped to v2 to drop the old demo-seeded local state (pre-launch, no real data yet) → clean start.
-private const val STATE_FILE = "caretta_state_v2.json"
+internal const val STATE_FILE = "caretta_state_v2.json"
 
 /**
  * Give every timeline entry a real timestamp.
@@ -194,8 +196,8 @@ private fun repairTimestamps(nests: List<Nest>): List<Nest> = nests.map { n ->
     )
 }
 
-private fun loadOrSeed(json: Json): AppState {
-    val loaded = LocalStore.readText(STATE_FILE)?.let { runCatching { json.decodeFromString<AppState>(it) }.getOrNull() }
+private fun loadOrSeed(json: Json, store: FileStore): AppState {
+    val loaded = store.readLatest(STATE_FILE) { json.decodeFromString<AppState>(it) }
     // Community is static reference data → always refresh from seed so field additions (description,
     // email, phone, kind…) reach existing installs without wiping the user's local nests/patrols.
     val state = (loaded ?: seedState()).copy(community = seedCommunity())
@@ -218,28 +220,39 @@ private fun loadOrSeed(json: Json): AppState {
     return state.copy(profile = state.profile.copy(language = systemLanguage()))
 }
 
-private fun persist(json: Json, s: AppState) {
-    runCatching { LocalStore.writeText(STATE_FILE, json.encodeToString(s)) }
-}
+/** How long to wait before trying a failed background save again. */
+private const val SAVE_RETRY_MS = 5_000L
 
-class CarettaRepository {
+/** The parameters exist so a test can run this against its own directory and without a network. */
+class CarettaRepository internal constructor(
+    private val store: FileStore = LocalStore,
+    private val auth: AuthBackend = SupabaseAuth(),
+    private val cloud: CloudBackend = SupabaseCloud(auth),
+    private val photos: PhotoStorage = R2PhotoStorage(auth),
+    private val airQuality: AirQualityService? = AirQualityService(),
+    private val track: (String, Map<String, String>) -> Unit = { name, props -> Analytics.track(name, props) },
+) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val auth: AuthBackend = SupabaseAuth()
-    private val cloud: CloudBackend = SupabaseCloud(auth)
-    private val photos: PhotoStorage = R2PhotoStorage(auth)
     private val beachDiscovery = BeachDiscovery()
     private val weather = WeatherService()
-    private val airQuality = AirQualityService()
-    private val _state = MutableStateFlow(loadOrSeed(json))
+    private val _state = MutableStateFlow(loadOrSeed(json, store))
     val state: StateFlow<AppState> = _state.asStateFlow()
+
+    /** Held for every write of the state file. What is written is read under the lock, so an older
+     *  snapshot can never land on disk after a newer one. */
+    private val saveLock = Mutex()
+
+    /** The state the file holds now, to skip writing it twice. Guarded by [saveLock]. */
+    private var saved: AppState? = null
 
     init {
         // Photos are drawn from list rows that have no repository in hand — hand the resolver its
         // backend once, here.
         PhotoFiles.attach(photos)
         // Offline-first: persist every change locally so data survives restarts and works offline.
-        scope.launch { _state.drop(1).collect { persist(json, it) } }
+        // A failed write is retried until it lands: the phone may get its free space back.
+        scope.launch { _state.collect { while (!saveLatest()) delay(SAVE_RETRY_MS) } }
         // Load the official protected-beach catalogue (by-country data file) → state.
         scope.launch { _state.value = _state.value.copy(protectedAreas = loadProtectedAreas()) }
         // Load baked STUB communities (local groups near other beaches, no admin yet) → state.
@@ -250,7 +263,40 @@ class CarettaRepository {
         scope.launch { syncOnStart() }
         // Two counts, and no more: how many people opened the app, and how many nests got
         // recorded. Anonymous and install-scoped — see Analytics.
-        Analytics.track("app_launched")
+        track("app_launched", emptyMap())
+    }
+
+    private fun write(s: AppState): Boolean =
+        runCatching { store.writeText(STATE_FILE, json.encodeToString(s), keepPrevious = true) }.getOrDefault(false)
+
+    private suspend fun saveLatest(): Boolean = saveLock.withLock {
+        val s = _state.value
+        s === saved || write(s).also { if (it) saved = s }
+    }
+
+    /**
+     * Make a change the volunteer is waiting on: on disk first, visible second. False if the phone
+     * couldn't store it, and then the state is as if it had never been asked for.
+     *
+     * [change] may run more than once, so ids are made outside it. [onSaved] runs once, after
+     * success. The work outlives its caller: leaving the screen must not stop a save half-way.
+     */
+    private suspend fun commit(change: (AppState) -> AppState, onSaved: () -> Unit): Boolean =
+        scope.async {
+            saveLock.withLock { writeThenPublish(change) }.also { if (it) onSaved() }
+        }.await()
+
+    private fun writeThenPublish(change: (AppState) -> AppState): Boolean {
+        while (true) {
+            val before = _state.value
+            val after = change(before)
+            if (!write(after)) return false
+            // Something else changed the state during the write: redo the change on top of that.
+            if (_state.compareAndSet(before, after)) {
+                saved = after
+                return true
+            }
+        }
     }
 
     /** Once-a-day per-incubating-nest temperature accrual → the thermosensitive-period TSD mean grows
@@ -356,7 +402,7 @@ class CarettaRepository {
      * and the image follows on the next sync. Only OUR photos — storage refuses writes outside our
      * own uid prefix anyway (0007_photo_storage.sql).
      */
-    private val uploadLock = kotlinx.coroutines.sync.Mutex()
+    private val uploadLock = Mutex()
 
     private suspend fun uploadPendingPhotos() = uploadLock.withLock {
         val owner = myUserId() ?: return@withLock
@@ -599,11 +645,14 @@ class CarettaRepository {
                 onResult(r.error ?: "Couldn't delete your account")
                 return@launch
             }
-            LocalStore.delete(STATE_FILE)
-            // Every photo this device holds carries the GPS of a protected nesting beach in its
-            // EXIF — erasing the account has to erase those too, not just the state file.
-            LocalStore.deletePhotos()
-            _state.value = seedState().copy(community = seedCommunity())
+            // Under the save lock, or a save already running would put the old records back.
+            saveLock.withLock {
+                store.delete(STATE_FILE)
+                // Every photo this device holds carries the GPS of a protected nesting beach in its
+                // EXIF — erasing the account has to erase those too, not just the state file.
+                store.deletePhotos()
+                _state.value = seedState().copy(community = seedCommunity())
+            }
             onResult(null)
         }
     }
@@ -625,8 +674,8 @@ class CarettaRepository {
     suspend fun refreshAir() {
         val s = _state.value
         val p = s.deviceLocation ?: s.community.center
-        val comfort = airQuality.comfort(p.lat, p.lng)
-        val sample = airQuality.near(p.lat, p.lng)
+        val comfort = airQuality?.comfort(p.lat, p.lng)
+        val sample = airQuality?.near(p.lat, p.lng)
         val pm25 = comfort?.pm25 ?: sample?.pm25
         _state.value = if (pm25 == null) {
             _state.value.copy(air = null)
@@ -640,7 +689,9 @@ class CarettaRepository {
         }
     }
 
-    fun addNest(
+    /** Record a new find. Returns its id once it is safely on disk, or null if the phone couldn't
+     *  store it — the caller must keep the form open then. */
+    suspend fun addNest(
         point: GeoPoint,
         beachId: String,
         isNest: Boolean,
@@ -657,13 +708,12 @@ class CarettaRepository {
         note: String = "",
         /** Identity of the source image, for duplicate detection (see [PendingPhoto.hash]). */
         photoHash: String? = null,
-    ): String {
+    ): String? {
         val s = _state.value
         val found = (foundDate ?: today()).coerceIn(today().minus(DatePeriod(days = MAX_BACKDATE_DAYS)), today())
         val (fLow, fHigh, inc) = predictTsd(exposure)
         val confirmed = hasPhoto && (locationSource == LocationSource.PHOTO_EXIF || locationSource == LocationSource.DEVICE_GPS)
         val id = nextId("nest")
-        val code = nextNestCode(s.nests)
         val now = nowMillis()
         val owner = myUserId()
         val photos = if (hasPhoto) {
@@ -673,7 +723,7 @@ class CarettaRepository {
         }
         val nest = Nest(
             id = id,
-            code = code,
+            code = "",      // numbered below, against the nests that exist when it is stored
             beachId = beachId,
             point = point,
             isNest = isNest,
@@ -714,34 +764,35 @@ class CarettaRepository {
             foundByUserId = owner,
             updatedAtMillis = now,
         )
-        _state.value = s.copy(nests = s.nests + nest)
-        syncNest(nest)
-        Analytics.track(
-            "nest_recorded",
-            props = mapOf(
-                "has_photo" to hasPhoto.toString(),
-                "located" to (locationSource != LocationSource.NONE).toString(),
-            ),
-        )
-        if (hasPhoto) scope.launch { runCatching { uploadPendingPhotos() } }
-        // Best-effort: pull REAL weather (Open-Meteo, free) for this point and cache it on the nest.
-        // Offline-safe — the nest already exists; this just enriches it when online.
-        if (isNest) {
-            scope.launch {
-                weather.fetch(point.lat, point.lng)?.let { w ->
-                    // Refine the sex prediction from the real local temperatures (thermosensitive model).
-                    val range = predictFemaleRange(w.daily.map { it.valueC }, exposure)
-                    update(id) {
-                        it.copy(
-                            airTempC = w.airTempC, rainMm7d = w.rainMm7d, temps = w.daily,
-                            predictedFemaleLow = range?.first ?: it.predictedFemaleLow,
-                            predictedFemaleHigh = range?.second ?: it.predictedFemaleHigh,
-                        )
+        val saved = commit({ it.copy(nests = it.nests + nest.copy(code = nextNestCode(it.nests))) }) {
+            _state.value.nest(id)?.let { syncNest(it) }
+            track(
+                "nest_recorded",
+                mapOf(
+                    "has_photo" to hasPhoto.toString(),
+                    "located" to (locationSource != LocationSource.NONE).toString(),
+                ),
+            )
+            if (hasPhoto) scope.launch { runCatching { uploadPendingPhotos() } }
+            // Best-effort: pull REAL weather (Open-Meteo, free) for this point and cache it on the nest.
+            // Offline-safe — the nest already exists; this just enriches it when online.
+            if (isNest) {
+                scope.launch {
+                    weather.fetch(point.lat, point.lng)?.let { w ->
+                        // Refine the sex prediction from the real local temperatures (thermosensitive model).
+                        val range = predictFemaleRange(w.daily.map { it.valueC }, exposure)
+                        update(id) {
+                            it.copy(
+                                airTempC = w.airTempC, rainMm7d = w.rainMm7d, temps = w.daily,
+                                predictedFemaleLow = range?.first ?: it.predictedFemaleLow,
+                                predictedFemaleHigh = range?.second ?: it.predictedFemaleHigh,
+                            )
+                        }
                     }
                 }
             }
         }
-        return id
+        return if (saved) id else null
     }
 
     /**
@@ -774,28 +825,29 @@ class CarettaRepository {
             ?.let { (n, d) -> DuplicateHit(n, DuplicateReason.SAME_SPOT, d) }
     }
 
-    fun addSimpleMarker(type: MarkerType, point: GeoPoint, note: String) {
+    /** Returns the marker's id once it is on disk, or null if it couldn't be stored. */
+    suspend fun addSimpleMarker(type: MarkerType, point: GeoPoint, note: String): String? {
         val s = _state.value
         // Stamped like every other record: an unstamped marker sorts to the beginning of time.
         val marker = SimpleMarker(
             id = nextId("m"), type = type, point = point, note = note,
             createdBy = s.profile.displayName, createdEpochMillis = nowMillis(),
         )
-        _state.value = s.copy(markers = s.markers + marker)
-        scope.launch { auth.ensureSession(); runCatching { cloud.pushMarker(marker, auth.currentUserId()) } }
+        return saveMarker(marker)
     }
 
     /** Report a rule violation (tents/cars/…). PRIVATE = hidden from guests + the reporter may stay
      *  [anonymous] (protects volunteers from retaliation over fines). Kept in the DB for CİMER
-     *  complaints; only recent ones surface on the map (via the Violations filter). */
-    fun addViolation(
+     *  complaints; only recent ones surface on the map (via the Violations filter).
+     *  Returns its id once it is on disk, or null if it couldn't be stored. */
+    suspend fun addViolation(
         point: GeoPoint,
         kind: com.carettafriends.domain.ViolationKind,
         note: String,
         visibility: Visibility,
         anonymous: Boolean,
         beachId: String? = null,
-    ) {
+    ): String? {
         val s = _state.value
         val marker = SimpleMarker(
             id = nextId("m"),
@@ -809,8 +861,14 @@ class CarettaRepository {
             anonymous = anonymous,
             createdEpochMillis = nowMillis(),
         )
-        _state.value = s.copy(markers = s.markers + marker)
-        scope.launch { auth.ensureSession(); runCatching { cloud.pushMarker(marker, auth.currentUserId()) } }
+        return saveMarker(marker)
+    }
+
+    private suspend fun saveMarker(marker: SimpleMarker): String? {
+        val saved = commit({ it.copy(markers = it.markers + marker) }) {
+            scope.launch { auth.ensureSession(); runCatching { cloud.pushMarker(marker, auth.currentUserId()) } }
+        }
+        return if (saved) marker.id else null
     }
 
     /** Append a timeline entry. [obsDate] back-dates it (word-of-mouth / gallery-EXIF photo from the past);
@@ -825,9 +883,41 @@ class CarettaRepository {
         photoPath: String? = null,
         photoHash: String? = null,
     ) {
-        val backDate = obsDate?.takeIf { it != today() }
+        update(nestId, observation(kind, body, condition, obsDate, photoPath, photoHash))
+        if (photoPath != null) scope.launch { runCatching { uploadPendingPhotos() } }
+    }
+
+    /** [addUpdate] for a form that closes on success: returns [nestId] once the entry is on disk, or
+     *  null if it couldn't be stored (or the nest was retired meanwhile). */
+    suspend fun saveUpdate(
+        nestId: String,
+        kind: UpdateKind,
+        body: String,
+        obsDate: LocalDate? = null,
+        photoPath: String? = null,
+        photoHash: String? = null,
+    ): String? {
+        val change = observation(kind, body, null, obsDate, photoPath, photoHash)
+        val saved = commit({ it.withNest(nestId, change) }) {
+            _state.value.nest(nestId)?.let { syncNest(it) }
+            if (photoPath != null) scope.launch { runCatching { uploadPendingPhotos() } }
+        }
+        return nestId.takeIf { saved && _state.value.nest(nestId) != null }
+    }
+
+    /** One observation as a change to a nest. The entry and its ids are made here, once, so the
+     *  returned function can be applied again if the state moved underneath it. */
+    private fun observation(
+        kind: UpdateKind,
+        body: String,
+        condition: ObsCondition?,
+        obsDate: LocalDate?,
+        photoPath: String?,
+        photoHash: String?,
+    ): (Nest) -> Nest {
         val photo = photoPath?.let { PhotoRef(nextId("ph"), PhotoSource.GALLERY, localUri = it, hash = photoHash) }
-        update(nestId) { n ->
+        val entry = newUpdate(kind, body, condition, obsDate = obsDate?.takeIf { it != today() }, photo = photo)
+        return { n ->
             // Observing "hatching / hatched" advances the nest's lifecycle — otherwise a nest sits on
             // INCUBATING forever and the countdown / "hatching" filter / hatch payoff never resolve.
             // Only advance FORWARD — never downgrade a more-advanced/terminal status (e.g. a late
@@ -840,11 +930,10 @@ class CarettaRepository {
             }
             n.copy(
                 status = advanced,
-                updates = n.updates + newUpdate(kind, body, condition, obsDate = backDate, photo = photo),
+                updates = n.updates + entry,
                 photos = if (photo != null) n.photos + photo else n.photos,
             )
         }
-        if (photo != null) scope.launch { runCatching { uploadPendingPhotos() } }
     }
 
     /** Back-date a nest's found date — admin knows from word-of-mouth it was found earlier ("3 days ago")
@@ -907,10 +996,12 @@ class CarettaRepository {
     /** Most-recent patrol (for the map status pill), or null if none recorded yet. */
     fun lastPatrol(): Patrol? = _state.value.patrols.lastOrNull()
 
+    /** Stamps the client change-clock on every mutation so LWW merge keeps the newest edit. */
+    private fun AppState.withNest(nestId: String, transform: (Nest) -> Nest): AppState =
+        copy(nests = nests.map { if (it.id == nestId) transform(it).copy(updatedAtMillis = nowMillis()) else it })
+
     private fun update(nestId: String, transform: (Nest) -> Nest) {
-        val s = _state.value
-        // Stamp the client change-clock on every mutation so LWW merge keeps the newest edit.
-        _state.value = s.copy(nests = s.nests.map { if (it.id == nestId) transform(it).copy(updatedAtMillis = nowMillis()) else it })
+        _state.value = _state.value.withNest(nestId, transform)
         _state.value.nest(nestId)?.let { syncNest(it) }
     }
 }

@@ -139,6 +139,7 @@ class AppStrings(private val m: Map<String, String>, val months: List<String>) {
     val visPublic: String get() = m.getValue("visPublic")
     val visPrivate: String get() = m.getValue("visPrivate")
     val saveNest: String get() = m.getValue("saveNest")
+    val saveFailed: String get() = m.getValue("saveFailed")
     val saveFalseCrawl: String get() = m.getValue("saveFalseCrawl")
     val trendsTitle: String get() = m.getValue("trendsTitle")
     val toSea: String get() = m.getValue("toSea")
@@ -453,6 +454,7 @@ private fun enStrings() = AppStrings(
         "visPublic" to "🌍 Public",
         "visPrivate" to "🔒 Private",
         "saveNest" to "Save nest 🐢",
+        "saveFailed" to "Not saved: the phone couldn't write it, it may be out of space. Everything you entered is still here. Free up some space and save again.",
         "saveFalseCrawl" to "Save false crawl 🌀",
         "trendsTitle" to "Trends",
         "toSea" to "🐢 to sea",
@@ -760,6 +762,7 @@ private fun ruStrings() = AppStrings(
         "visPublic" to "🌍 Публично",
         "visPrivate" to "🔒 Приватно",
         "saveNest" to "Сохранить гнездо 🐢",
+        "saveFailed" to "Не сохранено: телефон не смог записать данные, возможно, кончилось место. Всё введённое осталось здесь. Освободите место и сохраните ещё раз.",
         "saveFalseCrawl" to "Сохранить ложный выход 🌀",
         "trendsTitle" to "Тренды",
         "toSea" to "🐢 в море",
@@ -1067,6 +1070,7 @@ private fun trStrings() = AppStrings(
         "visPublic" to "🌍 Herkese açık",
         "visPrivate" to "🔒 Özel",
         "saveNest" to "Yuvayı kaydet 🐢",
+        "saveFailed" to "Kaydedilmedi: telefon kaydı yazamadı, yer kalmamış olabilir. Girdiğiniz her şey burada duruyor. Yer açıp yeniden kaydedin.",
         "saveFalseCrawl" to "Boş çıkışı kaydet 🌀",
         "trendsTitle" to "Eğilimler",
         "toSea" to "🐢 denize",

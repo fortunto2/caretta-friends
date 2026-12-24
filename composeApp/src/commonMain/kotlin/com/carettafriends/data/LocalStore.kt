@@ -2,7 +2,10 @@ package com.carettafriends.data
 
 import okio.ByteString.Companion.toByteString
 import okio.FileSystem
+import okio.Path
 import okio.Path.Companion.toPath
+import okio.buffer
+import okio.use
 
 /** Platform app-writable directory (Android filesDir / iOS Documents). */
 expect fun appDirPath(): String
@@ -14,31 +17,105 @@ expect fun appDirPath(): String
  */
 expect fun newUuid(): String
 
-/** Simple offline-first key→text store on disk (used to persist the app state as JSON). */
-object LocalStore {
-    private val fs: FileSystem = FileSystem.SYSTEM
+/** A write in progress. Complete but not yet in place only if the process died between two renames. */
+private const val TEMP = ".tmp"
+
+/** The copy the last successful save replaced. */
+private const val PREVIOUS = ".previous"
+
+/** A copy that could not be read, kept for recovery by hand: ".unreadable-1", "-2"… */
+private const val UNREADABLE = ".unreadable-"
+
+/** The app's own files, in the platform's private directory. */
+object LocalStore : FileStore(FileSystem.SYSTEM, { appDirPath().toPath() })
+
+/**
+ * Offline-first key→text files in one directory (the app state as JSON, the session).
+ *
+ * A write never touches the file it replaces until the new content is complete on disk: a phone
+ * that dies or runs out of space in the middle of a save keeps the last good copy.
+ */
+open class FileStore(private val fs: FileSystem, private val root: () -> Path) {
 
     fun readText(name: String): String? = try {
-        val p = appDirPath().toPath() / name
+        val p = root() / name
         if (fs.exists(p)) fs.read(p) { readUtf8() } else null
     } catch (e: Throwable) {
         null
     }
 
-    fun writeText(name: String, text: String) {
-        try {
-            val p = appDirPath().toPath() / name
-            fs.write(p) { writeUtf8(text) }
+    /**
+     * Replace [name] with [text]: temp file first, then an atomic move. False if it couldn't be
+     * stored, in which case the old content is still there. [keepPrevious] also keeps the replaced
+     * copy for [readLatest] to fall back on.
+     */
+    fun writeText(name: String, text: String, keepPrevious: Boolean = false): Boolean {
+        var temp: Path? = null
+        return try {
+            val target = root() / name
+            temp = root() / (name + TEMP)
+            fs.delete(temp, mustExist = false)
+            fs.openReadWrite(temp).use { file ->
+                file.sink().buffer().use { it.writeUtf8(text) }
+                // Out of the OS cache before the rename, or a dead battery could leave the new name
+                // pointing at nothing. Android syncs here; iOS only hands the bytes to the system.
+                file.flush()
+            }
+            if (keepPrevious && fs.exists(target)) {
+                val previous = root() / (name + PREVIOUS)
+                fs.atomicMove(target, previous)
+                try {
+                    fs.atomicMove(temp, target)
+                } catch (e: Throwable) {
+                    fs.atomicMove(previous, target)
+                    throw e
+                }
+            } else {
+                fs.atomicMove(temp, target)
+            }
+            true
         } catch (e: Throwable) {
-            // best-effort; ignore write failures
+            temp?.let { runCatching { fs.delete(it, mustExist = false) } }
+            false
         }
     }
 
-    /** Remove a stored file. Used by account deletion, which must leave nothing behind on device. */
+    /**
+     * The newest copy of [name] that [decode] accepts, or null if there is none.
+     *
+     * Null alone doesn't mean "first launch": a copy that exists but can't be decoded is moved
+     * aside first, so whatever the caller writes next can't destroy it.
+     */
+    fun <T : Any> readLatest(name: String, decode: (String) -> T): T? = try {
+        val target = root() / name
+        val temp = root() / (name + TEMP)
+        listOf(target, temp, root() / (name + PREVIOUS)).firstNotNullOfOrNull { copy ->
+            if (!fs.exists(copy)) return@firstNotNullOfOrNull null
+            val value = runCatching { decode(fs.read(copy) { readUtf8() }) }.getOrNull()
+            when {
+                // The save finished but its last rename didn't: finish it, the next save reuses the name.
+                value != null && copy == temp -> runCatching { fs.atomicMove(temp, target) }
+                // An unreadable temp file is a save that was never acknowledged; nothing to keep.
+                value == null && copy != temp -> runCatching { fs.atomicMove(copy, freeUnreadableName(name)) }
+            }
+            value
+        }
+    } catch (e: Throwable) {
+        null
+    }
+
+    private fun freeUnreadableName(name: String): Path {
+        var n = 1
+        while (fs.exists(root() / "$name$UNREADABLE$n")) n++
+        return root() / "$name$UNREADABLE$n"
+    }
+
+    /** Remove a stored file and every copy kept beside it (temp, previous, unreadable). Used by
+     *  account deletion, which must leave nothing behind on device. */
     fun delete(name: String) {
         try {
-            val p = appDirPath().toPath() / name
-            if (fs.exists(p)) fs.delete(p)
+            fs.list(root()).filter { it.name == name || it.name.startsWith("$name.") }
+                .forEach { runCatching { fs.delete(it) } }
         } catch (e: Throwable) {
             // best-effort; ignore delete failures
         }
@@ -48,7 +125,7 @@ object LocalStore {
      *  carries protected-nest coordinates, so "delete my account" has to take them with it. */
     fun deletePhotos() {
         try {
-            val dir = appDirPath().toPath()
+            val dir = root()
             val cache = dir / "photos"
             if (fs.exists(cache)) fs.deleteRecursively(cache)
             fs.list(dir).filter { it.name.startsWith("nest_") }.forEach { runCatching { fs.delete(it) } }

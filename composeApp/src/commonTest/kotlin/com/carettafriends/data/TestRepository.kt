@@ -1,0 +1,151 @@
+package com.carettafriends.data
+
+import com.carettafriends.domain.AppState
+import com.carettafriends.domain.Beach
+import com.carettafriends.domain.Community
+import com.carettafriends.domain.GeoPoint
+import com.carettafriends.domain.LocationSource
+import com.carettafriends.domain.Nest
+import com.carettafriends.domain.NestStatus
+import com.carettafriends.domain.Patrol
+import com.carettafriends.domain.Profile
+import com.carettafriends.domain.ProtectionLevel
+import com.carettafriends.domain.SimpleMarker
+import com.carettafriends.domain.Visibility
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okio.FileSystem
+import okio.Path
+
+/** The name every install in the stores already uses: changing it would lose their records. */
+internal const val INSTALLED_STATE_FILE = "caretta_state_v2.json"
+
+internal val testJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+/** A synthetic spot, far from any real beach. */
+internal val TEST_POINT = GeoPoint(1.234567, 2.345678)
+
+/** One phone: a private directory and a repository with no network behind it. */
+internal class TestPhone(val cloud: FakeCloud = FakeCloud()) {
+    val dir: Path = (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "caretta-${newUuid()}")
+        .also { FileSystem.SYSTEM.createDirectories(it) }
+    val disk = FaultyFileSystem(FileSystem.SYSTEM)
+    private val store = FileStore(disk) { dir }
+
+    fun install(state: AppState) = FileSystem.SYSTEM.write(dir / INSTALLED_STATE_FILE) {
+        writeUtf8(testJson.encodeToString(state))
+    }
+
+    /** Open the app and let its start-up sync run as far as the network. */
+    suspend fun launch(): CarettaRepository {
+        val repo = CarettaRepository(
+            store = store,
+            auth = FakeAuth(),
+            cloud = cloud,
+            photos = NoPhotos,
+            airQuality = null,
+            track = { _, _ -> },
+        )
+        cloud.reached.await()
+        return repo
+    }
+
+    /** What the next launch would load. Retried: a save running right now may be between renames. */
+    suspend fun stateOnDisk(): AppState? {
+        repeat(50) {
+            store.readText(INSTALLED_STATE_FILE)
+                ?.let { runCatching { testJson.decodeFromString<AppState>(it) }.getOrNull() }
+                ?.let { return it }
+            delay(10)
+        }
+        return null
+    }
+
+    fun files(): Map<String, String> = FileSystem.SYSTEM.list(dir)
+        .associate { it.name to runCatching { FileSystem.SYSTEM.read(it) { readUtf8() } }.getOrDefault("") }
+
+    fun discard() = FileSystem.SYSTEM.deleteRecursively(dir)
+}
+
+/** A state whose beaches and shoreline are fresh, so start-up has no reason to ask OpenStreetMap. */
+internal fun installedState(nests: List<Nest> = emptyList()): AppState = AppState(
+    community = seedCommunity(),
+    beaches = listOf(
+        Beach("osm-1", seedCommunity().id, "Test Beach", "Test", TEST_POINT, polygon = listOf(TEST_POINT)),
+    ),
+    nests = nests,
+    markers = emptyList(),
+    patrols = emptyList(),
+    facts = emptyList(),
+    guide = emptyList(),
+    badges = emptyList(),
+    profile = Profile(displayName = "Tester", nameSet = true, languageExplicit = true),
+    beachesSyncedAt = kotlinx.datetime.Clock.System.now().toEpochMilliseconds(),
+    shoreline = listOf(listOf(TEST_POINT)),
+)
+
+/** A false crawl, so nothing asks the weather service about it. */
+internal fun crawl(id: String, code: String): Nest = Nest(
+    id = id, code = code, beachId = "osm-1", point = TEST_POINT, isNest = false,
+    foundDate = today(), status = NestStatus.FALSE_CRAWL, foundByUserId = "someone-else",
+)
+
+internal suspend fun CarettaRepository.recordCrawl(): String? = addNest(
+    point = TEST_POINT,
+    beachId = "osm-1",
+    isNest = false,
+    exposure = null,
+    protection = ProtectionLevel.NONE,
+    clutchSizeEst = null,
+    hasPhoto = false,
+    locationSource = LocationSource.NONE,
+    visibility = Visibility.PUBLIC,
+)
+
+internal suspend fun eventually(what: String, check: suspend () -> Boolean) = try {
+    withTimeout(30_000) { while (!check()) delay(10) }
+} catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+    throw AssertionError("never happened: $what")
+}
+
+/** Remembers what was pushed; pulls wait until [online] is completed. */
+internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : CloudBackend {
+    val online = CompletableDeferred<Unit>()
+    val reached = CompletableDeferred<Unit>()
+    val pushedNests = CompletableDeferred<Nest>()
+
+    override suspend fun pushCommunity(community: Community) = Unit
+    override suspend fun pushBeach(beach: Beach) = Unit
+    override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String?) {
+        pushedNests.complete(nest)
+    }
+    override suspend fun pushMarker(marker: SimpleMarker, ownerId: String?) = Unit
+    override suspend fun pushPatrol(patrol: Patrol, ownerId: String?) = Unit
+    override suspend fun pullBeaches(): List<Beach> {
+        reached.complete(Unit)
+        online.await()
+        return emptyList()
+    }
+    override suspend fun pullNests(): List<Nest> = remoteNests
+    override suspend fun pullMarkers(): List<SimpleMarker> = emptyList()
+    override suspend fun pullDeletedIds(table: String): Set<String> = emptySet()
+}
+
+private class FakeAuth : AuthBackend {
+    override suspend fun ensureSession(): AuthSession? = null
+    override fun currentUserId(): String = "test-user"
+    override suspend fun accessToken(): String? = null
+    override fun currentEmail(): String? = null
+    override suspend fun linkEmail(email: String, password: String) = AuthOutcome(false)
+    override suspend fun signInEmail(email: String, password: String) = AuthOutcome(false)
+    override suspend fun deleteAccount() = AuthOutcome(true)
+    override fun clearSession() = Unit
+}
+
+private object NoPhotos : PhotoStorage {
+    override suspend fun upload(path: String, bytes: ByteArray): String? = null
+    override suspend fun download(path: String): ByteArray? = null
+}
