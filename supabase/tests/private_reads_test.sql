@@ -73,10 +73,10 @@ begin
     return (plan -> 0 -> 'Plan' ->> 'Plan Rows')::numeric;
 end $$;
 
--- The columns that say where a record is, or what its finder wrote about it.
+-- The columns that say where a record is, who made it, or what its finder wrote about it.
 create view t.secret_column as
-    select tbl, col from unnest(array['nests', 'markers']) tbl, unnest(array['geog', 'lat', 'lng', 'note']) col
-    where (tbl, col) <> ('nests', 'note');
+    select tbl, col from unnest(array['nests', 'markers']) tbl, unnest(array['geog', 'lat', 'lng']) col
+    union all values ('nests', 'code'), ('nests', 'created_by'), ('markers', 'note');
 create function t.has_statistics(tbl text, col text) returns boolean language sql as $$
     select exists (select from pg_statistic s join pg_attribute a on a.attrelid = s.starelid and a.attnum = s.staattnum
                    where s.starelid = tbl::regclass and a.attname = col)
@@ -149,11 +149,12 @@ reset role;
 select t.ok(tbl || '.' || col || ': the statistics from before 0011 are gone', not t.has_statistics(tbl, col)) from t.secret_column;
 
 -- One private record far from a thousand public ones, then ANALYZE as autovacuum would.
-insert into nests (id, owner_id, lat, lng, payload)
-    select 'spread-' || g, :finder::uuid, 10 + g * 0.001, 18 + g * 0.001, '{"visibility":"PUBLIC"}'::jsonb from generate_series(1, 999) g
-    union all select 'spread-secret', :finder::uuid, 12.5, 22.5, '{"visibility":"PRIVATE"}'::jsonb;
+insert into nests (id, owner_id, lat, lng, code, created_by, payload)
+    select 'spread-' || g, :finder::uuid, 10 + g * 0.001, 18 + g * 0.001, 'a' || g, 'a' || g, '{"visibility":"PUBLIC"}'::jsonb
+        from generate_series(1, 999) g
+    union all select 'spread-secret', :finder::uuid, 12.5, 22.5, 'm', 'm', '{"visibility":"PRIVATE"}'::jsonb;
 insert into markers (id, owner_id, lat, lng, note, payload)
-    select id, owner_id, lat, lng, case id when 'spread-secret' then 'm' else 'a' || id end, payload from nests where id like 'spread-%';
+    select id, owner_id, lat, lng, code, payload from nests where id like 'spread-%';
 analyze nests;
 analyze markers;
 select t.ok(tbl || '.' || col || ': ANALYZE collects no statistics', not t.has_statistics(tbl, col)) from t.secret_column;
@@ -162,6 +163,7 @@ select t.login(:other);
 select t.ok(tbl || '.' || col || ': row estimates do not give away a private value',
             t.planned(tbl, format('%I < %L', col, below)) = t.planned(tbl, format('%I < %L', col, above)))
 from (values ('nests', 'lat', '11.1', '13'), ('nests', 'lng', '20.1', '23'),
+             ('nests', 'code', 'b', 'n'), ('nests', 'created_by', 'b', 'n'),
              ('markers', 'lat', '11.1', '13'), ('markers', 'lng', '20.1', '23'), ('markers', 'note', 'b', 'n')) v (tbl, col, below, above);
 reset role;
 set role anon;

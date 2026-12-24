@@ -39,14 +39,14 @@ at=$(sql -d postgres -At -c 'show data_directory')
 # "before" stops ahead of 0011; "after" is a copy of it with the rest applied, twice to prove 0011 re-runs.
 sql -d postgres -c 'create database before'
 sql -d before -f tests/supabase_stub.sql
-for f in migrations/*.sql; do if [[ $(basename "$f") < 0011 ]]; then sql -d before -f "$f"; fi; done
+for f in migrations/*.sql; do if [[ $(basename "$f") < 0011_ ]]; then sql -d before -f "$f"; fi; done
 # A private row from before 0011, with the statistics autovacuum would have collected on it.
 for t in nests markers; do
     sql -d before -c "insert into $t (id, lat, lng, payload) values ('early', 12, 20, '{\"visibility\":\"PRIVATE\"}')" \
         -c "analyze $t"
 done
 sql -d postgres -c 'create database after template before'
-for f in migrations/*.sql; do if [[ $(basename "$f") > 0011 ]]; then sql -d after -f "$f"; fi; done
+for f in migrations/*.sql; do if [[ $(basename "$f") > 0011_ ]]; then sql -d after -f "$f"; fi; done
 sql -d after -f migrations/0011_private_nest_reads.sql
 
 echo "== without 0011: the checks must fail"
@@ -61,7 +61,7 @@ for t in nests markers; do for h in _postgis_index_extent _postgis_stats st_esti
     grep -q "^FAIL $t: $h tells anon nothing" "$tmp/before.log" || { echo "$h gave no extent of $t without 0011" >&2; exit 1; }
 done; done
 # So must the row estimates.
-for c in nests.lat nests.lng markers.lat markers.lng markers.note; do
+for c in nests.lat nests.lng nests.code nests.created_by markers.lat markers.lng markers.note; do
     grep -q "^FAIL $c: row estimates" "$tmp/before.log" || { echo "row estimates did not give away $c without 0011" >&2; exit 1; }
 done
 
