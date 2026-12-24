@@ -127,6 +127,9 @@ function objectKey(url: URL): string | null {
 	return key;
 }
 
+/** For the whole answer. The app downloads photos one at a time, so a stalled lookup would hold up the rest. */
+const LOOKUP_TIMEOUT_MS = 5_000;
+
 function mentions(value: unknown, key: string): boolean {
 	if (typeof value !== 'object' || value === null) return false;
 	return (value as { remotePath?: unknown }).remotePath === key || Object.values(value).some((v) => mentions(v, key));
@@ -140,7 +143,10 @@ async function mayRead(key: string, claims: Claims, token: string, env: Env): Pr
 	if (!env.SUPABASE_ANON_KEY) throw new Error('SUPABASE_ANON_KEY is not set');
 	const url = new URL('/rest/v1/nests', env.SUPABASE_ISSUER);
 	url.search = new URLSearchParams({ select: 'payload', deleted_at: 'is.null', id: `eq.${nestId}` }).toString();
-	const res = await fetch(url, { headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` } });
+	const res = await fetch(url, {
+		headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` },
+		signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+	});
 	if (!res.ok) throw new Error(`nests ${res.status}`);
 	return mentions(await res.json(), key);
 }

@@ -27,6 +27,7 @@ let keys: CryptoKeyPair;
 let jwk: object;
 let visible: boolean;
 let down: boolean;
+let stalled: '' | 'answer' | 'body';
 let asked: { url: URL; headers: Headers }[];
 
 const b64 = (v: string | ArrayBuffer) => Buffer.from(v as string).toString('base64url');
@@ -49,6 +50,12 @@ before(async () => {
 		if (String(input) === env.SUPABASE_JWKS_URL) return Response.json({ keys: [jwk] });
 		asked.push({ url: new URL(input), headers: new Headers(init?.headers) });
 		if (down) return new Response('', { status: 500 });
+		if (stalled) {
+			// Never answers by itself: only the caller's own deadline ends it, as with a real fetch.
+			const cut = new Promise<never>((_, no) => init?.signal?.addEventListener('abort', () => no(init.signal!.reason)));
+			if (stalled === 'answer') return cut;
+			return new Response(new ReadableStream({ start: (c) => void cut.catch((e) => c.error(e)) }));
+		}
 		const payload = { photos: [{ remotePath: PHOTO }], updates: [{ photo: { remotePath: LATER } }] };
 		return Response.json(visible ? [{ payload }] : []);
 	}) as typeof fetch;
@@ -57,6 +64,7 @@ before(async () => {
 beforeEach(() => {
 	visible = true;
 	down = false;
+	stalled = '';
 	asked = [];
 });
 
@@ -94,5 +102,24 @@ test('the finder reads own photos even before the nest is synced', async () => {
 test('no answer from the database means no photo', async () => {
 	down = true;
 	assert.equal(await ask(OTHER, PHOTO), 503);
-	assert.equal(await ask(OTHER, PHOTO, 'GET', { ...env, SUPABASE_ANON_KEY: undefined }), 503);
+});
+
+test('without the key nobody is let in on a guess, and the finder is not locked out', async () => {
+	const keyless = { ...env, SUPABASE_ANON_KEY: undefined };
+	assert.equal(await ask(OTHER, PHOTO, 'GET', keyless), 503);
+	assert.equal(await ask(FINDER, PHOTO, 'GET', keyless), 200);
+	assert.equal(asked.length, 0);
+});
+
+test('a stalled database is given up on', { timeout: 5_000 }, async (t) => {
+	const real = AbortSignal.timeout;
+	const limits: number[] = [];
+	t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+		limits.push(ms);
+		return real.call(AbortSignal, 20);
+	});
+	const alive = setInterval(() => {}, 1_000); // Node lets go of a process that only waits for such a deadline.
+	t.after(() => clearInterval(alive));
+	for (stalled of ['answer', 'body'] as const) assert.equal(await ask(OTHER, PHOTO), 503);
+	assert.deepEqual(limits, [5_000, 5_000]);
 });

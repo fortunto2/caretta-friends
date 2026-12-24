@@ -67,7 +67,13 @@ sql -d after -f tests/private_reads_test.sql
 echo "== 0011 gives up instead of queueing behind a long read"
 sql -d after -c 'begin; select count(*) from nests; select pg_sleep(20);' >/dev/null 2>&1 &
 reader=$!
-until [ "$(sql -d after -At -c "select count(*) from pg_stat_activity where query like '%pg_sleep(20)%' and wait_event = 'PgSleep'")" = 1 ]; do sleep 0.1; done
+for _ in $(seq 50); do
+    asleep=$(sql -d after -At -c "select count(*) from pg_stat_activity where query like '%pg_sleep(20)%' and wait_event = 'PgSleep'" || true)
+    [ "$asleep" = 1 ] && break
+    kill -0 "$reader" 2>/dev/null || break
+    sleep 0.1
+done
+[ "$asleep" = 1 ] || { echo "the long read never started" >&2; exit 1; }
 if sql -d after -f migrations/0011_private_nest_reads.sql >"$tmp/locked.log" 2>&1; then echo "0011 did not meet the lock" >&2; exit 1; fi
 kill -0 "$reader" 2>/dev/null || { echo "0011 waited for the reader to finish" >&2; exit 1; }
 grep -q 'lock timeout' "$tmp/locked.log" || { cat "$tmp/locked.log" >&2; exit 1; }
