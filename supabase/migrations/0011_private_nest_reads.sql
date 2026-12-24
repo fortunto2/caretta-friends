@@ -5,7 +5,7 @@
 -- the payload and nothing on the server looked at it. Now the read policy does:
 --   • your own rows (owner_id = your uid): always readable, whatever their visibility, tombstones too
 --   • everyone else's rows: only when PUBLIC. A payload with no visibility key was written before the
---     field existed and means PUBLIC (the client's default); any value other than PUBLIC is hidden.
+--     field existed and means PUBLIC (the client's default); any other value, null included, is hidden.
 --   • project admins (dashboard / service role) bypass RLS and still see everything.
 -- Writes are untouched. An upsert also has to pass the read policy, and the owner always does.
 --
@@ -30,15 +30,21 @@
 -- To undo: the same two ALTER POLICY statements with `using (true)`; the spatial indexes are in 0001
 -- and 0004.
 -- Idempotent. Test: supabase/tests/run.sh
+--
+-- All or nothing, and it never queues behind a long read: a waiting exclusive lock would hold up every
+-- query the apps send after it. If it stops with "canceling statement due to lock timeout", run it again.
+
+begin;
+set local lock_timeout = '3s';
 
 alter policy nests_select on nests using (
     owner_id = (select auth.uid())
-    or coalesce(payload ->> 'visibility', 'PUBLIC') = 'PUBLIC'
+    or case when payload ? 'visibility' then payload ->> 'visibility' = 'PUBLIC' else true end
 );
 
 alter policy markers_select on markers using (
     owner_id = (select auth.uid())
-    or coalesce(payload ->> 'visibility', 'PUBLIC') = 'PUBLIC'
+    or case when payload ? 'visibility' then payload ->> 'visibility' = 'PUBLIC' else true end
 );
 
 -- nests_near() and markers_near() run as the caller, so the policies above already cover them. This
@@ -57,3 +63,5 @@ alter table nests   alter column geog type geography(Point, 4326);  -- same type
 alter table markers alter column geog type geography(Point, 4326);
 alter table nests   alter column geog set statistics 0;             -- and ANALYZE collects no new ones
 alter table markers alter column geog set statistics 0;
+
+commit;

@@ -23,7 +23,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-unset PGHOST PGPORT PGUSER PGDATABASE PGPASSWORD PGSERVICE PGOPTIONS
+unset PGHOST PGHOSTADDR PGPORT PGUSER PGDATABASE PGPASSWORD PGSERVICE PGOPTIONS
 export LC_ALL=C
 "$PG_BIN/initdb" -D "$tmp/data" -U postgres -A trust -E UTF8 --no-sync >"$tmp/initdb.log"
 "$PG_BIN/pg_ctl" -D "$tmp/data" -l "$tmp/server.log" -t 300 -w \
@@ -31,6 +31,10 @@ export LC_ALL=C
     || { cat "$tmp/server.log" >&2; exit 2; }
 
 sql() { PGOPTIONS='-c client_min_messages=warning' "$PG_BIN/psql" -X -q -h "$tmp" -U postgres -v ON_ERROR_STOP=1 "$@"; }
+
+# Nothing is created or changed until the server is proven to be the one started above.
+at=$(sql -d postgres -At -c 'show data_directory')
+[ "$(cd "$at" 2>/dev/null && pwd -P)" = "$(cd "$tmp/data" && pwd -P)" ] || { echo "connected to another server: $at" >&2; exit 2; }
 
 # "before" stops ahead of 0011; "after" is a copy of it with the rest applied, twice to prove 0011 re-runs.
 sql -d postgres -c 'create database before'
@@ -52,7 +56,19 @@ fi
 # Only failed checks count as red, not a broken script.
 grep -q 'checks failed' "$tmp/before.log" || { cat "$tmp/before.log" >&2; exit 1; }
 grep -E '^FAIL|checks failed' "$tmp/before.log"
+# Every PostGIS helper must have answered there, or its silence after 0011 proves nothing.
+for t in nests markers; do for h in _postgis_index_extent _postgis_stats st_estimatedextent; do
+    grep -q "^FAIL $t: $h tells anon nothing" "$tmp/before.log" || { echo "$h gave no extent of $t without 0011" >&2; exit 1; }
+done; done
 
 echo "== with every migration: the checks must pass"
 sql -d after -f tests/private_reads_test.sql
+
+echo "== 0011 gives up instead of queueing behind a long read"
+sql -d after -c 'begin; select count(*) from nests; select pg_sleep(20);' >/dev/null 2>&1 &
+reader=$!
+until [ "$(sql -d after -At -c "select count(*) from pg_stat_activity where query like '%pg_sleep(20)%' and wait_event = 'PgSleep'")" = 1 ]; do sleep 0.1; done
+if sql -d after -f migrations/0011_private_nest_reads.sql >"$tmp/locked.log" 2>&1; then echo "0011 did not meet the lock" >&2; exit 1; fi
+kill -0 "$reader" 2>/dev/null || { echo "0011 waited for the reader to finish" >&2; exit 1; }
+grep -q 'lock timeout' "$tmp/locked.log" || { cat "$tmp/locked.log" >&2; exit 1; }
 echo PASS

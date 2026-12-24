@@ -52,25 +52,17 @@ begin
     return ids;
 end $$;
 
--- What PostGIS's own helpers tell about a table's coordinates; null when they know nothing.
-create function t.extents(tbl text) returns text language plpgsql as $$
-declare
-    call text;
-    part text;
-    found text;
+-- What one of PostGIS's own helpers tells about a table's coordinates; null when it knows nothing.
+-- Only "there are no statistics" counts as knowing nothing, any other error stops the script.
+create function t.extent(helper text, tbl text) returns text language plpgsql as $$
+declare found text;
 begin
-    foreach call in array array[
-        format('_postgis_index_extent(%L, ''geog'')', tbl),
-        format('_postgis_stats(%L, ''geog'')', tbl),
-        format('st_estimatedextent(''public'', %L, ''geog'')', tbl)
-    ] loop
-        begin
-            execute 'select ' || call into part;
-            found := nullif(concat_ws(' ', found, part), '');
-        exception when others then null;
-        end;
-    end loop;
+    execute format(case helper when 'st_estimatedextent' then 'select %s(''public'', %L, ''geog'')'
+                                                         else 'select %s(%L, ''geog'')' end, helper, tbl) into found;
     return found;
+exception when internal_error then
+    if sqlerrm not like 'stats for "%" do not exist' then raise; end if;
+    return null;
 end $$;
 
 \set finder  '''00000000-0000-0000-0000-00000000000a'''
@@ -84,6 +76,7 @@ select t.ok(tbl || ': owner can insert a private row', t.push(tbl, 'private', :f
        t.ok(tbl || ': owner can insert a public row',  t.push(tbl, 'public', :finder, '{"visibility":"PUBLIC"}') = '00000'),
        t.ok(tbl || ': owner can insert a row from before the field', t.push(tbl, 'no-key', :finder, '{}') = '00000'),
        t.ok(tbl || ': owner can insert an unknown visibility', t.push(tbl, 'unknown', :finder, '{"visibility":"TEAM"}') = '00000'),
+       t.ok(tbl || ': owner can insert a null visibility', t.push(tbl, 'null-key', :finder, '{"visibility":null}') = '00000'),
        t.ok(tbl || ': owner can insert a private row to retire', t.push(tbl, 'gone-private', :finder, '{"visibility":"PRIVATE"}') = '00000'),
        t.ok(tbl || ': owner can insert a public row to retire',  t.push(tbl, 'gone-public', :finder, '{"visibility":"PUBLIC"}') = '00000')
 from unnest(array['nests', 'markers']) tbl;
@@ -95,7 +88,7 @@ update nests   set deleted_at = now() where id like 'gone-%';
 update markers set deleted_at = now() where id like 'gone-%';
 select t.ok('nests: the re-push reached the row',   (select lat = 11 and geog is not null from nests where id = 'private'));
 select t.ok('markers: the re-push reached the row', (select lat = 11 and geog is not null from markers where id = 'private'));
-select t.ok(tbl || ': owner reads all own live rows', t.live(tbl) = '{no-key,private,public,unknown}'),
+select t.ok(tbl || ': owner reads all own live rows', t.live(tbl) = '{no-key,null-key,private,public,unknown}'),
        t.ok(tbl || ': owner soft-deleted own rows and reads both tombstones', t.gone(tbl) = '{gone-private,gone-public}')
 from unnest(array['nests', 'markers']) tbl;
 select t.ok('nests_near: owner finds the private nest',     exists (select from nests_near(11, 20) where id = 'private'));
@@ -133,19 +126,19 @@ set role anon;
 select t.ok(tbl || ': the bare anon key reads nothing', t.live(tbl) = '{}' and t.gone(tbl) = '{}')
 from unnest(array['nests', 'markers']) tbl;
 select t.ok('beach_nest_stats: the bare anon key reads nothing', not exists (select from beach_nest_stats));
-select t.ok(tbl || ': PostGIS helpers give no extent from old statistics or an index', t.extents(tbl) is null)
-from unnest(array['nests', 'markers']) tbl;
+select t.ok(tbl || ': ' || helper || ' tells anon nothing from old statistics or an index', t.extent(helper, tbl) is null)
+from unnest(array['nests', 'markers']) tbl, unnest(array['_postgis_index_extent', '_postgis_stats', 'st_estimatedextent']) helper;
 reset role;
 analyze nests;
 analyze markers;
 set role anon;
-select t.ok(tbl || ': PostGIS helpers give no extent after ANALYZE', t.extents(tbl) is null)
-from unnest(array['nests', 'markers']) tbl;
+select t.ok(tbl || ': ' || helper || ' tells anon nothing after ANALYZE', t.extent(helper, tbl) is null)
+from unnest(array['nests', 'markers']) tbl, unnest(array['_postgis_index_extent', '_postgis_stats', 'st_estimatedextent']) helper;
 reset role;
 set role service_role;
-select t.ok('nests: the admin reads everything',   (select count(*) = 9 from nests));
-select t.ok('markers: the admin reads everything', (select count(*) = 10 from markers));
-select t.ok('beach_nest_stats: the admin gets full totals', (select nests_total = 6 from beach_nest_stats where beach_id = 'selinus'));
+select t.ok('nests: the admin reads everything',   (select count(*) = 10 from nests));
+select t.ok('markers: the admin reads everything', (select count(*) = 11 from markers));
+select t.ok('beach_nest_stats: the admin gets full totals', (select nests_total = 7 from beach_nest_stats where beach_id = 'selinus'));
 reset role;
 
 \o
