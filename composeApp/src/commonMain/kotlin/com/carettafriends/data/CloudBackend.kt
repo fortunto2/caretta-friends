@@ -11,6 +11,8 @@ import io.ktor.client.plugins.DefaultRequest
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -38,7 +40,11 @@ interface CloudBackend {
     suspend fun pushCommunity(community: Community): PushResult
     /** Beaches, markers and patrols never change once made: one the server already has is left alone. */
     suspend fun pushBeach(beach: Beach): PushResult
-    suspend fun pushNest(nest: Nest, communityId: String, ownerId: String): PushResult
+    /** The nest as it is on the server now, retired or not; null if there is none we may see. */
+    suspend fun pullNest(id: String): ServerNest?
+    /** Write a nest over [revision] of itself, or as a new one if that is null. [PushResult.STALE] if
+     *  the server has something else by now. */
+    suspend fun pushNest(nest: Nest, communityId: String, ownerId: String, revision: String?): PushResult
     suspend fun pushMarker(marker: SimpleMarker, ownerId: String): PushResult
     suspend fun pushPatrol(patrol: Patrol, ownerId: String): PushResult
     suspend fun pullBeaches(): List<Beach>
@@ -47,9 +53,15 @@ interface CloudBackend {
     suspend fun pullDeletedIds(table: String): Set<String>
 }
 
+/** A nest on the server. [revision] is another one after every write, whoever wrote. */
+data class ServerNest(val nest: Nest, val ownerId: String?, val revision: String, val retired: Boolean = false)
+
 /** The server's answer to a record. */
 enum class PushResult {
     SENT,
+
+    /** Not written: the row is not the one this change was made to. */
+    STALE,
 
     /** It will not take this record as it is: somebody else's row, or data it rejects. */
     REFUSED,
@@ -67,6 +79,23 @@ internal fun HttpResponse.accepted(): Boolean = when (status.value) {
 
 @Serializable
 private data class IdRow(val id: String)
+
+@Serializable
+private data class StoredNestRow(
+    val id: String,
+    @SerialName("owner_id") val ownerId: String? = null,
+    /** Set by the server on every write (moddatetime, 0002), by whatever version of the app it came. */
+    @SerialName("updated_at") val updatedAt: String,
+    @SerialName("deleted_at") val deletedAt: String? = null,
+    val payload: JsonElement,
+) {
+    /** The row's `owner_id` is the authoritative "who logged this" — it's set server-side from the
+     *  JWT and exists for every nest ever synced, including the ones recorded before the client
+     *  started stamping [Nest.foundByUserId]. Lift it onto the aggregate so "my nests" works on
+     *  historic data instead of guessing from display names. */
+    fun nest(): Nest? = runCatching { cloudJson.decodeFromJsonElement(Nest.serializer(), payload) }.getOrNull()
+        ?.let { it.copy(foundByUserId = ownerId ?: it.foundByUserId) }
+}
 
 private val cloudJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -134,6 +163,8 @@ private data class PatrolRow(
     @SerialName("by_name") val byName: String,
     val payload: JsonElement,
 )
+
+private const val STORED_NEST = "id,owner_id,updated_at,deleted_at,payload"
 
 /**
  * PostgREST-over-ktor implementation of [CloudBackend]. No supabase-kt: raw REST keeps the client
@@ -216,26 +247,52 @@ class SupabaseCloud internal constructor(
             keep = true,
         )
 
-    override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String): PushResult =
-        push(
-            "nests",
-            NestRow(
-                id = nest.id,
-                code = nest.code,
-                beachId = nest.beachId,
-                communityId = communityId,
-                ownerId = ownerId,
-                lat = nest.point.lat,
-                lng = nest.point.lng,
-                species = nest.species.name,
-                isNest = nest.isNest,
-                confidence = nest.confidence.name,
-                status = nest.status.name,
-                foundDate = nest.foundDate.toString(),
-                createdBy = nest.foundBy,
-                payload = cloudJson.encodeToJsonElement(Nest.serializer(), nest),
-            ),
+    override suspend fun pullNest(id: String): ServerNest? {
+        val row = select<StoredNestRow>("nests?select=$STORED_NEST&id=eq.$id").firstOrNull() ?: return null
+        val nest = row.nest() ?: throw CloudBusy("nest $id is not readable by this version")
+        return ServerNest(nest, row.ownerId, row.updatedAt, row.deletedAt != null)
+    }
+
+    override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String, revision: String?): PushResult {
+        val row = NestRow(
+            id = nest.id,
+            code = nest.code,
+            beachId = nest.beachId,
+            communityId = communityId,
+            ownerId = ownerId,
+            lat = nest.point.lat,
+            lng = nest.point.lng,
+            species = nest.species.name,
+            isNest = nest.isNest,
+            confidence = nest.confidence.name,
+            status = nest.status.name,
+            foundDate = nest.foundDate.toString(),
+            createdBy = nest.foundBy,
+            payload = cloudJson.encodeToJsonElement(Nest.serializer(), nest),
         )
+        // Both answer with the rows they wrote. None: the condition didn't hold, nothing was written.
+        val response = if (revision == null) {
+            http.post("$base/nests") {
+                parameter("select", "id")
+                header("Authorization", bearer())
+                header("Prefer", "resolution=ignore-duplicates,return=representation")
+                contentType(ContentType.Application.Json)
+                setBody(listOf(row))
+            }
+        } else {
+            http.patch("$base/nests") {
+                parameter("id", "eq.${nest.id}")
+                parameter("updated_at", "eq.$revision")
+                parameter("select", "id")
+                header("Authorization", bearer())
+                header("Prefer", "return=representation")
+                contentType(ContentType.Application.Json)
+                setBody(row)
+            }
+        }
+        if (!response.accepted()) return PushResult.REFUSED
+        return if (response.body<List<IdRow>>().isEmpty()) PushResult.STALE else PushResult.SENT
+    }
 
     override suspend fun pushMarker(marker: SimpleMarker, ownerId: String): PushResult =
         push(
@@ -271,15 +328,8 @@ class SupabaseCloud internal constructor(
         selectLive<BeachRow>("beach")
             .mapNotNull { runCatching { cloudJson.decodeFromJsonElement(Beach.serializer(), it.payload) }.getOrNull() }
 
-    /** The row's `owner_id` is the authoritative "who logged this" — it's set server-side from the
-     *  JWT and exists for every nest ever synced, including the ones recorded before the client
-     *  started stamping [Nest.foundByUserId]. Lift it onto the aggregate so "my nests" works on
-     *  historic data instead of guessing from display names. */
     override suspend fun pullNests(): List<Nest> =
-        selectLive<NestRow>("nests").mapNotNull { row ->
-            runCatching { cloudJson.decodeFromJsonElement(Nest.serializer(), row.payload) }.getOrNull()
-                ?.let { it.copy(foundByUserId = row.ownerId ?: it.foundByUserId) }
-        }
+        select<StoredNestRow>("nests?select=$STORED_NEST&deleted_at=is.null").mapNotNull { it.nest() }
 
     override suspend fun pullMarkers(): List<SimpleMarker> =
         selectLive<MarkerRow>("markers")

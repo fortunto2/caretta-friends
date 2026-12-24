@@ -345,7 +345,9 @@ class CarettaRepository internal constructor(
         onSaved: () -> Unit = {},
         transform: (Nest) -> Nest,
     ): SaveOutcome =
-        commit({ s -> s.nest(nestId)?.let { s.withNest(nestId, transform) } }) {
+        commit({ s ->
+            s.nest(nestId)?.let { s.withNest(nestId) { n -> transform(n).copy(updatedAtMillis = nowMillis()) } }
+        }) {
             recordsWaiting.trySend(Unit)
             onSaved()
         }
@@ -427,7 +429,10 @@ class CarettaRepository internal constructor(
         }
         if (!communitySent) communitySent = runCatching { cloud.pushCommunity(_state.value.community) }.isSuccess
         val pulled = runCatching { sync.pull() }.isSuccess
-        if (pulled) pulledAt = nowMillis()
+        if (pulled) {
+            pulledAt = nowMillis()
+            recordsWaiting.trySend(Unit)    // the merge may have found the server behind this phone
+        }
         // Once-a-day TSP temperature accrual for incubating nests (best-effort, after the merge).
         runCatching { refreshNestTemps() }
         return pulled
@@ -983,12 +988,11 @@ class CarettaRepository internal constructor(
     /** Most-recent patrol (for the map status pill), or null if none recorded yet. */
     fun lastPatrol(): Patrol? = _state.value.patrols.lastOrNull()
 
-    /** Stamps the client change-clock on every mutation so LWW merge keeps the newest edit, and puts
-     *  the nest among the ones to send, unless the server wouldn't take it. */
+    /** Change a nest and put it among the ones to send, unless the server wouldn't take it. */
     private fun AppState.withNest(nestId: String, transform: (Nest) -> Nest): AppState {
         val before = nest(nestId) ?: return this
         return copy(
-            nests = nests.map { if (it.id == nestId) transform(it).copy(updatedAtMillis = nowMillis()) else it },
+            nests = nests.map { if (it.id == nestId) transform(it) else it },
             unsent = when {
                 nestId in waiting.nests || !canEdit(before) -> waiting
                 else -> waiting.copy(nests = waiting.nests + (nestId to before))
@@ -997,7 +1001,8 @@ class CarettaRepository internal constructor(
     }
 
     /** A background change to a nest (weather, photo uploaded): nobody waits for it, and the saver
-     *  retries. What a volunteer enters goes through [commitNest]. */
+     *  retries. What a volunteer enters goes through [commitNest]; only that moves the change clock, or
+     *  a phone that fetched the weather would look newer than one that counted the eggs. */
     private fun update(nestId: String, transform: (Nest) -> Nest) {
         _state.update { it.withNest(nestId, transform) }
         recordsWaiting.trySend(Unit)

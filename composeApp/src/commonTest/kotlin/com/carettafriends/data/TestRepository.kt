@@ -127,8 +127,17 @@ internal suspend fun eventually(what: String, check: suspend () -> Boolean) = tr
     throw AssertionError("never happened: $what")
 }
 
-/** Remembers what was pushed; pulls wait until [online] is completed. */
+/** The server: keeps the nests it was given, each write a new revision, and remembers every write.
+ *  Pulls wait until [online] is completed. */
 internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : CloudBackend {
+    /** Nests written to it, on top of [remoteNests]. */
+    val nests = MutableStateFlow<Map<String, ServerNest>>(emptyMap())
+
+    /** Write without asking, as another phone does, or a version up to 1.0.7. */
+    fun put(nest: Nest) = nests.update { all ->
+        all + (nest.id to ServerNest(nest, nest.foundByUserId, "r" + ((all[nest.id]?.revision?.drop(1)?.toInt() ?: 0) + 1)))
+    }
+
     val online = CompletableDeferred<Unit>()
     val reached = CompletableDeferred<Unit>()
     val pushedNests = CompletableDeferred<Nest>()
@@ -148,13 +157,18 @@ internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : Cl
 
     override suspend fun pushCommunity(community: Community) = PushResult.SENT
     override suspend fun pushBeach(beach: Beach) = write(beach.id)
-    override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String): PushResult =
-        write(nest.id).also {
-            if (it == PushResult.SENT) {
-                nestPushes.update { all -> all + nest }
-                pushedNests.complete(nest)
-            }
-        }
+    override suspend fun pullNest(id: String): ServerNest? =
+        nests.value[id] ?: remoteNests.firstOrNull { it.id == id }?.let { ServerNest(it, it.foundByUserId, "r0") }
+
+    override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String, revision: String?): PushResult {
+        val result = write(nest.id)
+        if (result != PushResult.SENT) return result
+        if (pullNest(nest.id)?.revision != revision) return PushResult.STALE
+        put(nest)
+        nestPushes.update { it + nest }
+        pushedNests.complete(nest)
+        return result
+    }
     override suspend fun pushMarker(marker: SimpleMarker, ownerId: String) = write(marker.id)
     override suspend fun pushPatrol(patrol: Patrol, ownerId: String) = write(patrol.id)
     override suspend fun pullBeaches(): List<Beach> {
@@ -162,7 +176,8 @@ internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : Cl
         online.await()
         return emptyList()
     }
-    override suspend fun pullNests(): List<Nest> = remoteNests
+    override suspend fun pullNests(): List<Nest> =
+        if (nests.value.isEmpty()) remoteNests else nests.value.values.map { it.nest }
     override suspend fun pullMarkers(): List<SimpleMarker> = emptyList()
     override suspend fun pullDeletedIds(table: String): Set<String> = emptySet()
 }

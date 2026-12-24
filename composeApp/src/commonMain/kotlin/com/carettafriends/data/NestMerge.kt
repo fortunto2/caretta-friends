@@ -1,24 +1,113 @@
 package com.carettafriends.data
 
+import com.carettafriends.domain.AppState
 import com.carettafriends.domain.Nest
+import com.carettafriends.domain.NestStatus
+import com.carettafriends.domain.PhotoRef
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 
 // What a sync does with nests that arrive or are already here: pure rules, no state of their own.
 
-/** Nest merge: scalars last-write-wins by updatedAtMillis, timeline UNIONed by update id.
- *  This is the fix for the old "remote clobbers local" bug — two volunteers adding observations
- *  offline to the same nest no longer lose each other's entries. */
-internal fun mergeNests(local: List<Nest>, remote: List<Nest>): List<Nest> {
-    val byId = local.associateBy { it.id }.toMutableMap()
-    for (r in remote) byId[r.id] = byId[r.id]?.let { mergeNest(it, r) } ?: r
-    return byId.values.toList()
+/** The way every nest goes, in order. The other statuses are verdicts and can be corrected. */
+private val LIFECYCLE = listOf(NestStatus.INCUBATING, NestStatus.HATCHING, NestStatus.HATCHED, NestStatus.EXCAVATED)
+
+/**
+ * One nest changed in two places.
+ *
+ * The lifecycle only moves forward, a dig count is never dropped, the timeline and the photos are the
+ * union: a phone that was offline for a week adds its note to an excavated nest without turning it back
+ * into an incubating one. That holds against the versions up to 1.0.7 too, which write their whole old
+ * copy over the server's at every launch.
+ *
+ * For the rest, [base] is the copy both sides started from. What differs from it was changed on that
+ * side, and each keeps its own changes; where both changed the same thing, or [base] is unknown, the
+ * later edit wins.
+ *
+ * Whatever a volunteer can change after the nest was recorded has to be named here. The rest is the
+ * server's.
+ */
+internal fun mergeNest(base: Nest?, local: Nest, remote: Nest): Nest {
+    fun <T> later(mine: T, theirs: T) = if (local.updatedAtMillis > remote.updatedAtMillis) mine else theirs
+    // An old version may have put back a copy from before our starting point.
+    val start = base?.takeIf { remote.updatedAtMillis >= it.updatedAtMillis }
+    fun <T> pick(field: (Nest) -> T): T {
+        val mine = field(local)
+        val theirs = field(remote)
+        return when {
+            start == null -> later(mine, theirs)
+            mine == field(start) -> theirs
+            theirs == field(start) -> mine
+            else -> later(mine, theirs)
+        }
+    }
+    // Filled in by the app itself, one reading a day: the longer series is the better one.
+    val weather = maxOf(remote, local, compareBy({ it.lastTempDay }, { it.temps.size }))
+    return remote.copy(
+        foundDate = pick { it.foundDate },
+        status = if (local.status in LIFECYCLE && remote.status in LIFECYCLE) {
+            maxOf(local.status, remote.status, compareBy { LIFECYCLE.indexOf(it) })
+        } else {
+            pick { it.status }
+        },
+        excavation = if (local.excavation == null || remote.excavation == null) {
+            local.excavation ?: remote.excavation
+        } else {
+            pick { it.excavation }
+        },
+        updates = union(local.updates, remote.updates, { it.id }) { mine, theirs ->
+            if (mine.photo == null || theirs.photo == null) theirs
+            else theirs.copy(photo = mergePhoto(mine.photo, theirs.photo))
+        }.sortedBy { it.createdEpochMillis },
+        photos = union(local.photos, remote.photos, { it.id }, ::mergePhoto),
+        airTempC = weather.airTempC,
+        rainMm7d = weather.rainMm7d,
+        temps = weather.temps,
+        lastTempDay = weather.lastTempDay,
+        predictedFemaleLow = weather.predictedFemaleLow,
+        predictedFemaleHigh = weather.predictedFemaleHigh,
+        foundByUserId = remote.foundByUserId ?: local.foundByUserId,
+        updatedAtMillis = maxOf(local.updatedAtMillis, remote.updatedAtMillis),
+    )
 }
 
-private fun mergeNest(local: Nest, remote: Nest): Nest {
-    val updates = (local.updates + remote.updates).distinctBy { it.id }.sortedBy { it.createdEpochMillis }
-    val base = if (remote.updatedAtMillis >= local.updatedAtMillis) remote else local
-    return base.copy(updates = updates)
+/** The path is only good on the phone that has the file, so ours stays ours. */
+private fun mergePhoto(mine: PhotoRef, theirs: PhotoRef) = theirs.copy(
+    localUri = mine.localUri ?: theirs.localUri,
+    remotePath = theirs.remotePath ?: mine.remotePath,
+)
+
+private fun <T> union(mine: List<T>, theirs: List<T>, id: (T) -> String, both: (T, T) -> T): List<T> {
+    val left = mine.associateByTo(LinkedHashMap(), id)
+    return theirs.map { t -> left.remove(id(t))?.let { both(it, t) } ?: t } + left.values
+}
+
+/** This state with the nests the server has, less the ones an admin retired. */
+internal fun AppState.withServerNests(remote: List<Nest>, gone: Set<String>): AppState {
+    val byId = nests.associateByTo(LinkedHashMap()) { it.id }
+    val unsentNests = waiting.nests.toMutableMap()
+    for (r in repairTimestamps(remote)) {
+        val local = byId[r.id]
+        val waits = r.id in unsentNests
+        val merged = if (local == null) r else mergeNest(unsentNests[r.id], local, r)
+        // No volunteer has touched it since we last had it from there: a difference is an admin's
+        // correction, and that may go back.
+        val corrected = !waits && local?.updatedAtMillis == r.updatedAtMillis
+        byId[r.id] = if (corrected) {
+            merged.copy(status = r.status, excavation = r.excavation, foundDate = r.foundDate)
+        } else {
+            merged
+        }
+        if (merged == r) {
+            unsentNests.remove(r.id)
+        } else if (waits || !corrected && canEdit(merged)) {
+            unsentNests[r.id] = r   // ours has more than the server's: send it (again)
+        }
+    }
+    return copy(
+        nests = byId.values.filterNot { it.id in gone },
+        unsent = waiting.copy(nests = unsentNests - gone),
+    )
 }
 
 /**

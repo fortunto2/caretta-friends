@@ -98,11 +98,13 @@ class SyncRetryTest {
         })
         val id = assertNotNull(repo.recordCrawl(shot))
         assertNotNull(repo.recordCrawl(odd))
+        val recordedAt = repo.state.value.nest(id)?.updatedAtMillis
         delay(100)
         signal.value = true
         eventually("the others learn where the picture is") {
             phone.cloud.nestPushes.value.any { it.id == id && it.photos.single().remotePath != null }
         }
+        assertEquals(recordedAt, repo.state.value.nest(id)?.updatedAtMillis, "the phone passes for the later editor")
         eventually("both were offered") { uploads.value.size == 2 }
         repo.onForeground()
         delay(200)

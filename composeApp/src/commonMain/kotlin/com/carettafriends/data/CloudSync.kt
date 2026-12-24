@@ -2,11 +2,15 @@ package com.carettafriends.data
 
 import com.carettafriends.domain.AppState
 import com.carettafriends.domain.Beach
+import com.carettafriends.domain.Nest
 import com.carettafriends.domain.Unsent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** How often one nest is merged again when others keep writing to it, before it waits for the next round. */
+private const val WRITE_ATTEMPTS = 3
 
 /**
  * Carries records between this phone and the server.
@@ -72,22 +76,44 @@ internal class CloudSync(
         if (it == PushResult.SENT) state.update { s -> s.copy(unsent = change(s.waiting)) }
     }
 
+    /** Fetch the nest as it is now, merge our change into it, write it back on the condition that
+     *  nobody has written in between. Somebody has: start over from their copy. */
     private suspend fun sendNest(id: String, community: String, uid: String): PushResult {
-        val nest = state.value.nest(id) ?: return PushResult.SENT.ifSent { it.copy(nests = it.nests - id) }
-        sendBeach(nest.beachId)
-        val sent = nest.copy(foundByUserId = uid)
-        val result = cloud.pushNest(sent, community, uid)
-        if (result == PushResult.SENT) {
-            state.update { s ->
-                // A change made here while the record was on its way still waits.
-                val others = s.waiting.nests - id
-                s.copy(
-                    nests = s.nests.map { if (it.id == id) it.copy(foundByUserId = uid) else it },
-                    unsent = s.waiting.copy(nests = if (s.nest(id) == nest) others else others + (id to sent)),
-                )
-            }
+        sendBeach(state.value.nest(id)?.beachId)
+        var there: ServerNest? = null
+        repeat(WRITE_ATTEMPTS) {
+            there = cloud.pullNest(id)
+            val s = state.value
+            val mine = s.nest(id)
+            if (mine == null || there?.retired == true) return dropNest(id)
+            if (there != null && there?.ownerId != uid) return PushResult.REFUSED
+            val theirs = there?.nest?.let { repairTimestamps(listOf(it)).single() }
+            val merged = if (theirs == null) mine.copy(foundByUserId = uid) else mergeNest(s.waiting.nests[id], mine, theirs)
+            val result = if (merged == theirs) PushResult.SENT else cloud.pushNest(merged, community, uid, there?.revision)
+            if (result == PushResult.SENT) confirmNest(mine, merged)
+            if (result != PushResult.STALE) return result
         }
-        return result
+        // A row that exists but isn't shown to us is somebody else's.
+        return if (there == null) PushResult.REFUSED else throw CloudBusy("nest $id keeps changing")
+    }
+
+    /** The server has [confirmed], made from [sent]. A change made here meanwhile still waits. */
+    private fun confirmNest(sent: Nest, confirmed: Nest) = state.update { s ->
+        val id = sent.id
+        val changedSince = s.nest(id) != sent
+        s.copy(
+            nests = s.nests.map {
+                if (it.id != id) it else if (changedSince) mergeNest(sent, it, confirmed) else confirmed
+            },
+            unsent = s.waiting.copy(nests = s.waiting.nests - id + if (changedSince) mapOf(id to confirmed) else emptyMap()),
+        )
+    }
+
+    private fun dropNest(id: String): PushResult {
+        state.update { s ->
+            s.copy(nests = s.nests.filterNot { it.id == id }, unsent = s.waiting.copy(nests = s.waiting.nests - id))
+        }
+        return PushResult.SENT
     }
 
     private suspend fun sendBeach(id: String?) {
@@ -117,20 +143,17 @@ internal class CloudSync(
             val goneMarkers = runCatching { cloud.pullDeletedIds("markers") }.getOrDefault(emptySet())
             val gonePatrols = runCatching { cloud.pullDeletedIds("patrols") }.getOrDefault(emptySet())
             state.update { s ->
-                s.copy(
+                val merged = s.withServerNests(remoteNests, goneNests)
+                merged.copy(
                     // Normalize again: the cloud may still hold ghosts we can't delete via RLS, so keep them
                     // off the map here (remote-wins merge would otherwise reintroduce them).
                     beaches = normalizeBeaches(mergeBeaches(s.beaches, remoteBeaches), s.community.id),
-                    nests = repairTimestamps(mergeNests(s.nests, remoteNests)).filterNot { it.id in goneNests },
                     markers = mergeById(s.markers, remoteMarkers) { it.id }.filterNot { it.id in goneMarkers },
                     patrols = s.patrols.filterNot { it.id in gonePatrols },
-                    unsent = s.waiting.let {
-                        it.copy(
-                            nests = it.nests - goneNests,
-                            markers = it.markers - remoteMarkers.map { m -> m.id }.toSet() - goneMarkers,
-                            patrols = it.patrols - gonePatrols,
-                        )
-                    },
+                    unsent = merged.waiting.copy(
+                        markers = s.waiting.markers - remoteMarkers.map { it.id }.toSet() - goneMarkers,
+                        patrols = s.waiting.patrols - gonePatrols,
+                    ),
                 )
             }
         }
