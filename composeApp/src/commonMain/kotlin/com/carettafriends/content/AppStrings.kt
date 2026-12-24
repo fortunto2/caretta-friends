@@ -144,6 +144,8 @@ class AppStrings(private val m: Map<String, String>, val months: List<String>) {
     val saveNotYours: String get() = m.getValue("saveNotYours")
     val nestLocked: String get() = m.getValue("nestLocked")
     val notSentYet: String get() = m.getValue("notSentYet")
+    val maybeSameNest: String get() = m.getValue("maybeSameNest")
+    val sameCodeElsewhere: String get() = m.getValue("sameCodeElsewhere")
     val saveFalseCrawl: String get() = m.getValue("saveFalseCrawl")
     val trendsTitle: String get() = m.getValue("trendsTitle")
     val toSea: String get() = m.getValue("toSea")
@@ -464,6 +466,8 @@ private fun enStrings() = AppStrings(
         "saveNotYours" to "Not saved: only the account that recorded this nest can add to it for now. What you entered is still here.",
         "nestLocked" to "🔒 Recorded from another account (%s). For now only that account can add to this nest: anything entered here would not reach the others.",
         "notSentYet" to "📡 Saved on this phone, not shared with the others yet. The app keeps trying by itself.",
+        "maybeSameNest" to "This may be the same nest as %s. Both records are kept.",
+        "sameCodeElsewhere" to "Another nest has the code %s too. Tell them apart by the beach, date and finder:",
         "saveFalseCrawl" to "Save false crawl 🌀",
         "trendsTitle" to "Trends",
         "toSea" to "🐢 to sea",
@@ -777,6 +781,8 @@ private fun ruStrings() = AppStrings(
         "saveNotYours" to "Не сохранено: пока дополнять это гнездо может только аккаунт, с которого его отметили. Всё введённое осталось здесь.",
         "nestLocked" to "🔒 Отмечено с другого аккаунта (%s). Пока дополнять это гнездо может только он: введённое здесь не дошло бы до остальных.",
         "notSentYet" to "📡 Сохранено на этом телефоне, остальные пока не видят. Приложение само отправит, когда получится.",
+        "maybeSameNest" to "Возможно, это то же гнездо, что и %s. Обе записи сохранены.",
+        "sameCodeElsewhere" to "Код %s есть ещё у одного гнезда. Различайте их по пляжу, дате и тому, кто нашёл:",
         "saveFalseCrawl" to "Сохранить ложный выход 🌀",
         "trendsTitle" to "Тренды",
         "toSea" to "🐢 в море",
@@ -1090,6 +1096,8 @@ private fun trStrings() = AppStrings(
         "saveNotYours" to "Kaydedilmedi: şimdilik bu yuvaya yalnızca onu kaydeden hesap ekleme yapabilir. Girdiğiniz her şey burada duruyor.",
         "nestLocked" to "🔒 Başka bir hesaptan kaydedildi (%s). Şimdilik bu yuvaya yalnızca o hesap ekleme yapabilir: buraya girilenler diğerlerine ulaşmaz.",
         "notSentYet" to "📡 Bu telefonda kayıtlı, diğerleri henüz görmüyor. Uygulama kendiliğinden göndermeyi dener.",
+        "maybeSameNest" to "Bu, %s ile aynı yuva olabilir. İki kayıt da saklanıyor.",
+        "sameCodeElsewhere" to "%s kodu başka bir yuvada da var. Plaja, tarihe ve bulan kişiye göre ayırt edin:",
         "saveFalseCrawl" to "Boş çıkışı kaydet 🌀",
         "trendsTitle" to "Eğilimler",
         "toSea" to "🐢 denize",

@@ -12,7 +12,6 @@ import com.carettafriends.domain.GeoPoint
 import com.carettafriends.content.randomGuardianName
 import com.carettafriends.domain.classifyAir
 import com.carettafriends.domain.isPlaceholderName
-import com.carettafriends.domain.distanceMeters
 import com.carettafriends.domain.GuideArticle
 import com.carettafriends.domain.LocationSource
 import com.carettafriends.domain.MarkerType
@@ -67,23 +66,6 @@ import kotlinx.datetime.todayIn
  *  [hash] identifies the ORIGINAL image (see [com.carettafriends.domain.PhotoRef.hash]) so the same
  *  photo imported twice is recognized instead of becoming a second nest. */
 data class PendingPhoto(val path: String, val lat: Double?, val lng: Double?, val hash: String? = null)
-
-/**
- * How close two nests must be before we ask whether it's the same one.
- *
- * Caretta females do nest within a few metres of each other on a good stretch of sand, so this has
- * to stay tight — 25 m would have flagged genuinely separate nests as duplicates. Kept just under
- * a phone's GPS scatter: the exact-photo check is what catches a re-upload, and this only catches
- * re-photographing the same nest on the spot. Either way it's a QUESTION with the distance shown,
- * never an automatic merge.
- */
-const val DUPLICATE_RADIUS_M = 8.0
-
-/** Why a new record looks like one that already exists. */
-enum class DuplicateReason { SAME_PHOTO, SAME_SPOT }
-
-/** An existing nest a to-be-saved one collides with (same photo, or same patch of sand). */
-data class DuplicateHit(val nest: Nest, val reason: DuplicateReason, val distanceM: Double)
 
 /** TSD prediction (qualitative V1 model, regional caveat — see design-spec / research). */
 fun predictTsd(exposure: SunExposure?): Triple<Int, Int, Int> = when (exposure) {
@@ -813,35 +795,9 @@ class CarettaRepository internal constructor(
         return if (outcome == SaveOutcome.SAVED) id else null
     }
 
-    /**
-     * Does this photo/point already belong to a nest we know about?
-     *
-     * Volunteers re-send the same photo (a second attempt, a photo forwarded from a colleague) and
-     * photograph the same nest twice on one walk. Before this check every attempt minted a fresh
-     * nest — production has three nests at the same EXIF coordinate from one afternoon.
-     *
-     * Two signals, strongest first:
-     *  - SAME_PHOTO — literally the same source image (see [PhotoRef.hash]); certain duplicate.
-     *  - SAME_SPOT  — a nest within [DUPLICATE_RADIUS_M]; almost certainly the same nest, but the
-     *                 volunteer decides (two real nests CAN be metres apart on a busy beach).
-     * Records pinned to a beach centre for lack of GPS are excluded from the distance test — they
-     * all share one coordinate, so they'd all look like duplicates of each other.
-     */
-    fun findDuplicate(point: GeoPoint, photoHash: String?, hasFix: Boolean): DuplicateHit? {
-        val nests = _state.value.nests
-        if (photoHash != null) {
-            nests.firstOrNull { n -> n.photos.any { it.hash == photoHash } }?.let {
-                return DuplicateHit(it, DuplicateReason.SAME_PHOTO, distanceMeters(point, it.point))
-            }
-        }
-        if (!hasFix) return null
-        return nests
-            .filter { it.locationSource != LocationSource.NONE }
-            .map { it to distanceMeters(point, it.point) }
-            .filter { (_, d) -> d <= DUPLICATE_RADIUS_M }
-            .minByOrNull { (_, d) -> d }
-            ?.let { (n, d) -> DuplicateHit(n, DuplicateReason.SAME_SPOT, d) }
-    }
+    /** See [AppState.duplicateOf]. */
+    fun findDuplicate(point: GeoPoint, photoHash: String?, hasFix: Boolean): DuplicateHit? =
+        _state.value.duplicateOf(point, photoHash, hasFix)
 
     /** Returns the marker's id once it is on disk, or null if it couldn't be stored. */
     suspend fun addSimpleMarker(type: MarkerType, point: GeoPoint, note: String): String? {

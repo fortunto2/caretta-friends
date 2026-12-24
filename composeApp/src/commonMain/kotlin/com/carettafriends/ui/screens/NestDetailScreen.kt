@@ -43,13 +43,16 @@ import androidx.compose.ui.window.Dialog
 import com.carettafriends.content.AppStrings
 import com.carettafriends.content.appStrings
 import com.carettafriends.data.CarettaRepository
+import com.carettafriends.data.LookAlike
 import com.carettafriends.data.SaveOutcome
 import com.carettafriends.data.platformShareImage
 import com.carettafriends.data.platformSharePdf
 import com.carettafriends.data.MAX_BACKDATE_DAYS
 import com.carettafriends.data.nestDay
 import com.carettafriends.data.localDateOf
+import com.carettafriends.data.lookAlikes
 import com.carettafriends.data.today
+import com.carettafriends.domain.AppState
 import com.carettafriends.domain.Nest
 import com.carettafriends.domain.NestConfidence
 import com.carettafriends.domain.NestStatus
@@ -57,6 +60,7 @@ import com.carettafriends.domain.NestUpdate
 import com.carettafriends.domain.ObsCondition
 import com.carettafriends.domain.SunExposure
 import com.carettafriends.domain.UpdateKind
+import com.carettafriends.domain.distanceLabel
 import com.carettafriends.ui.components.CarettaCard
 import com.carettafriends.ui.components.CountdownRing
 import com.carettafriends.ui.components.GhostButton
@@ -227,6 +231,9 @@ fun NestDetailScreen(
             }
 
             if (n.id in state.waiting.nests) NoticeBox(s.notSentYet, c.warn)
+            remember(n, state.nests) { state.lookAlikes(n) }.take(MAX_LOOK_ALIKES).forEach {
+                NoticeBox(lookAlikeText(it, state, s), c.muted)
+            }
 
             // Unconfirmed banner (informational — a nest is confirmed by adding a photo/observation).
             // Only nag when there's genuinely no photo — a photographed nest (even without precise GPS)
@@ -387,6 +394,18 @@ fun NestDetailScreen(
             }
         }
     }
+}
+
+/** More than a few boxes would bury the nest itself. */
+private const val MAX_LOOK_ALIKES = 3
+
+private fun lookAlikeText(hit: LookAlike, state: AppState, s: AppStrings): String {
+    val other = hit.nest
+    val reason = (if (hit.sameNest) s.maybeSameNest else s.sameCodeElsewhere).replace("%s", other.code)
+    val which = listOfNotNull(
+        state.beach(other.beachId)?.name, distanceLabel(hit.distanceM), fmtDate(other.foundDate, s), other.foundBy,
+    )
+    return "$reason\n${which.joinToString(" · ")}"
 }
 
 /** One thing the volunteer should know about this nest. */
