@@ -6,8 +6,8 @@
  * against Supabase's published JWKS — no shared secret to leak or rotate) and applies the same
  * trust model as the nest rows themselves:
  *
- *   READ   any signed-in volunteer. Nest photos are shared evidence, never public — the images
- *          carry the GPS of a protected nesting beach.
+ *   READ   your own photos, and those of a nest you may read: the database decides, asked as you,
+ *          so a private nest's photos are as private as the nest (migration 0011).
  *   WRITE  only under your own uid prefix, so nobody can overwrite someone else's photo.
  *   DELETE not offered at all: field records are not destroyed from the app.
  *
@@ -19,6 +19,8 @@ interface Env {
 	PHOTOS: R2Bucket;
 	SUPABASE_ISSUER: string;
 	SUPABASE_JWKS_URL: string;
+	/** The app's publishable key: Supabase's gateway wants it beside the volunteer's token. */
+	SUPABASE_ANON_KEY: string;
 }
 
 interface Claims {
@@ -125,6 +127,24 @@ function objectKey(url: URL): string | null {
 	return key;
 }
 
+function mentions(value: unknown, key: string): boolean {
+	if (typeof value !== 'object' || value === null) return false;
+	return (value as { remotePath?: unknown }).remotePath === key || Object.values(value).some((v) => mentions(v, key));
+}
+
+/** May this volunteer see the photo? Throws when the database can't answer: never guess "yes". */
+async function mayRead(key: string, claims: Claims, token: string, env: Env): Promise<boolean> {
+	if (key.startsWith(`${claims.sub}/`)) return true;
+	const [, nestId, photo, ...rest] = key.split('/');
+	if (!nestId || !photo || rest.length > 0) return false;
+	if (!env.SUPABASE_ANON_KEY) throw new Error('SUPABASE_ANON_KEY is not set');
+	const url = new URL('/rest/v1/nests', env.SUPABASE_ISSUER);
+	url.search = new URLSearchParams({ select: 'payload', deleted_at: 'is.null', id: `eq.${nestId}` }).toString();
+	const res = await fetch(url, { headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` } });
+	if (!res.ok) throw new Error(`nests ${res.status}`);
+	return mentions(await res.json(), key);
+}
+
 const handler = {
 	async fetch(request: Request, env: Env): Promise<Response> {
 		const url = new URL(request.url);
@@ -140,6 +160,13 @@ const handler = {
 		if (!claims) return new Response('Unauthorized', { status: 401 });
 
 		if (request.method === 'GET' || request.method === 'HEAD') {
+			const allowed = await mayRead(key, claims, token, env).catch((e) => {
+				console.error('photo access check failed', e);
+				return null;
+			});
+			if (allowed === null) return new Response('Try again later', { status: 503 });
+			// The same answer as for a missing photo: a private nest is not confirmed to exist.
+			if (!allowed) return new Response('Not found', { status: 404 });
 			const object = await env.PHOTOS.get(key);
 			if (!object) return new Response('Not found', { status: 404 });
 			const headers = new Headers();
