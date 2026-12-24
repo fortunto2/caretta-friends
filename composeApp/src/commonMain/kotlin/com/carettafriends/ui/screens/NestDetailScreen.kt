@@ -68,8 +68,12 @@ import com.carettafriends.ui.components.SectionLabel
 import com.carettafriends.ui.components.SexRangeBar
 import com.carettafriends.ui.components.StatusPill
 import com.carettafriends.ui.components.TopBar
+import com.carettafriends.ui.DialogAction
+import com.carettafriends.ui.DialogStyle
 import com.carettafriends.ui.PickedPhoto
+import com.carettafriends.ui.PlatformChoiceDialog
 import com.carettafriends.ui.SaveFailure
+import com.carettafriends.ui.nestLockedText
 import com.carettafriends.ui.rememberFormSave
 import com.carettafriends.ui.rememberGalleryPicker
 import com.carettafriends.ui.theme.caretta
@@ -98,6 +102,7 @@ fun NestDetailScreen(
     val beach = state.beach(n.beachId)
     val s = appStrings(state.profile.language)
     val watching = n.id in state.profile.watchedNestIds
+    val locked = nestLockedText(n, state, s)
     var sheet by remember { mutableStateOf(DetailSheet.NONE) }
     var showMenu by remember { mutableStateOf(false) }
     // Excavation is offered once the nest has hatched (or its window passed) — a lifecycle gate, not
@@ -109,13 +114,13 @@ fun NestDetailScreen(
     // Context-aware bottom "+" (B3): when the shell requests an add-update for THIS nest, open the dialog.
     LaunchedEffect(state.addUpdateFor) {
         if (state.addUpdateFor == n.id) {
-            sheet = DetailSheet.UPDATE
+            sheet = if (locked == null) DetailSheet.UPDATE else DetailSheet.LOCKED
             repo.clearAddUpdate()
         }
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        val canExcavateNow = state.profile.canExcavate && readyToExcavate
+        val canExcavateNow = state.profile.canExcavate && readyToExcavate && locked == null
         val hasExcavation = n.excavation != null
         TopBar(
             n.code,
@@ -208,13 +213,13 @@ fun NestDetailScreen(
                 Column(Modifier.weight(1f)) {
                     Text(n.code, color = c.deep, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
                     Text(
-                        "${beach?.name ?: s.beachWord} · ${s.foundWord} ${fmtDate(n.foundDate, s)}  ✎",
+                        "${beach?.name ?: s.beachWord} · ${s.foundWord} ${fmtDate(n.foundDate, s)}" + if (locked == null) "  ✎" else "",
                         color = c.muted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { sheet = DetailSheet.DATE }
+                            .clickable(enabled = locked == null) { sheet = DetailSheet.DATE }
                             .padding(vertical = 2.dp),
                     )
                 }
@@ -335,7 +340,11 @@ fun NestDetailScreen(
             }
 
             // ONE "add update" — photo + note + condition in a single entity (was 3 buttons).
-            GhostButton(s.addUpdate, modifier = Modifier.fillMaxWidth()) { sheet = DetailSheet.UPDATE }
+            if (locked == null) {
+                GhostButton(s.addUpdate, modifier = Modifier.fillMaxWidth()) { sheet = DetailSheet.UPDATE }
+            } else {
+                NoticeBox(locked, c.muted)
+            }
 
             when (sheet) {
                 DetailSheet.UPDATE -> AddUpdateDialog(s = s, onDismiss = { sheet = DetailSheet.NONE }) { body, cond, photoPath, date ->
@@ -344,13 +353,19 @@ fun NestDetailScreen(
                 DetailSheet.DATE -> EditFoundDateDialog(n.foundDate, s, onDismiss = { sheet = DetailSheet.NONE }) { d ->
                     repo.setFoundDate(n.id, d)
                 }
+                DetailSheet.LOCKED -> PlatformChoiceDialog(
+                    title = n.code,
+                    message = locked,
+                    actions = listOf(DialogAction(s.close, DialogStyle.CANCEL)),
+                    onDismiss = { sheet = DetailSheet.NONE },
+                )
                 DetailSheet.NONE -> {}
             }
 
             // Excavation payoff — ONLY once the nest has hatched (or its window has passed). Never a
             // dig CTA on a live incubating nest. Then it's gated to experienced volunteers / leaders.
             // (readyToExcavate is hoisted above so the "⋮" menu shares it.)
-            if (readyToExcavate) {
+            if (readyToExcavate && locked == null) {
                 if (state.profile.canExcavate) {
                     PrimaryButton(s.excavation, onClick = onExcavate)
                 } else {
@@ -559,8 +574,8 @@ private fun statusColor(status: NestStatus?, fallback: Color): Color {
 
 // --- add-update / back-date dialogs --------------------------------------
 
-/** Which bottom dialog is open on the nest detail (none / add update / comment / edit found-date). */
-private enum class DetailSheet { NONE, UPDATE, DATE }
+/** Which dialog is open on the nest detail. LOCKED says why there is no add-update. */
+private enum class DetailSheet { NONE, UPDATE, DATE, LOCKED }
 
 @Composable
 private fun AddUpdateDialog(

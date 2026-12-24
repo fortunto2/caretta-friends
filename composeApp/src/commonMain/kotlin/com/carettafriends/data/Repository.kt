@@ -221,6 +221,9 @@ enum class SaveOutcome {
 
     /** The nest it belongs to was retired meanwhile, so there is nothing to add it to. */
     NEST_GONE,
+
+    /** The server would refuse it: see [AppState.canEdit]. */
+    NOT_YOURS,
 }
 
 /** How long to wait before trying a failed background save again. */
@@ -344,13 +347,16 @@ class CarettaRepository internal constructor(
         nestId: String,
         onSaved: () -> Unit = {},
         transform: (Nest) -> Nest,
-    ): SaveOutcome =
-        commit({ s ->
+    ): SaveOutcome {
+        val now = _state.value
+        if (now.nest(nestId)?.let { now.canEdit(it) } == false) return SaveOutcome.NOT_YOURS
+        return commit({ s ->
             s.nest(nestId)?.let { s.withNest(nestId) { n -> transform(n).copy(updatedAtMillis = nowMillis()) } }
         }) {
             recordsWaiting.trySend(Unit)
             onSaved()
         }
+    }
 
     private fun writeThenPublish(change: (AppState) -> AppState?): SaveOutcome {
         var stored = false

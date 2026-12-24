@@ -76,6 +76,7 @@ import com.carettafriends.ui.DialogStyle
 import com.carettafriends.ui.PickedPhoto
 import com.carettafriends.ui.PlatformChoiceDialog
 import com.carettafriends.ui.SaveFailure
+import com.carettafriends.ui.nestLockedText
 import com.carettafriends.ui.rememberFormSave
 import com.carettafriends.ui.choiceAction
 import com.carettafriends.ui.components.TopBar
@@ -450,10 +451,21 @@ fun AddNestScreen(
         // before allowing a second nest to be created.
         duplicate?.let { hit ->
             val samePhoto = hit.reason == DuplicateReason.SAME_PHOTO
-            PlatformChoiceDialog(
+            val which = "\n\n${hit.nest.code} · ${distanceLabel(hit.distanceM)}"
+            val locked = nestLockedText(hit.nest, state, s)
+            // Nothing can be added there: say so and offer what does work.
+            if (locked != null) PlatformChoiceDialog(
+                title = s.dupSpotTitle,
+                message = locked + which,
+                actions = listOf(
+                    DialogAction(s.dupOpen.replace("%s", hit.nest.code), DialogStyle.PRIMARY) { onNestSaved(hit.nest.id) },
+                    DialogAction(s.dupSaveSeparate) { saveNest() },
+                    DialogAction(s.cancel, DialogStyle.CANCEL),
+                ),
+                onDismiss = { duplicate = null },
+            ) else PlatformChoiceDialog(
                 title = if (samePhoto) s.dupPhotoTitle else s.dupSpotTitle,
-                message = (if (samePhoto) s.dupPhotoBody else s.dupSpotBody) +
-                    "\n\n${hit.nest.code} · ${distanceLabel(hit.distanceM)}",
+                message = (if (samePhoto) s.dupPhotoBody else s.dupSpotBody) + which,
                 actions = listOf(
                     DialogAction(s.dupAddTo.replace("%s", hit.nest.code), DialogStyle.PRIMARY) {
                         if (photoPath != null || noteText.isNotBlank()) {

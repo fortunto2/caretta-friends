@@ -11,6 +11,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.carettafriends.content.AppStrings
 import com.carettafriends.data.SaveOutcome
+import com.carettafriends.domain.AppState
+import com.carettafriends.domain.Nest
 import com.carettafriends.ui.theme.caretta
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -65,7 +67,12 @@ fun saveFailureText(failure: SaveOutcome?, s: AppStrings): String? = when (failu
     null, SaveOutcome.SAVED -> null
     SaveOutcome.NOT_WRITTEN -> s.saveFailed
     SaveOutcome.NEST_GONE -> s.saveNestGone
+    SaveOutcome.NOT_YOURS -> s.saveNotYours
 }
+
+/** Why nothing can be added to this nest, or null if it can. Shown before anybody starts typing. */
+fun nestLockedText(nest: Nest, state: AppState, s: AppStrings): String? =
+    if (state.canEdit(nest)) null else s.nestLocked.replace("%s", nest.foundBy)
 
 /** Goes right above the Save button, so the answer appears where the volunteer just tapped. */
 @Composable
