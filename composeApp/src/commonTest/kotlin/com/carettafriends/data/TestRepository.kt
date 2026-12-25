@@ -205,7 +205,7 @@ internal class FakeCloud(
     override suspend fun pullNests(): List<Nest> {
         pulls.update { it + 1 }
         if (failing) throw CloudBusy("HTTP 503")
-        return if (nests.value.isEmpty()) remoteNests else nests.value.values.map { it.nest }
+        return remoteNests.filter { it.id !in nests.value } + nests.value.values.map { it.nest }
     }
     override suspend fun pullMarkers(): List<SimpleMarker> = emptyList()
     override suspend fun pullDeletedIds(table: String): Set<String> = gone
