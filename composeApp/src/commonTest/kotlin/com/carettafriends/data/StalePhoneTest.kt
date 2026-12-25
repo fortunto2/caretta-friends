@@ -86,6 +86,19 @@ class StalePhoneTest {
         assertDug(repo.state.value.nest("n"))
     }
 
+    /** Without it the merge would take the volunteer's edit for the older one. */
+    @Test
+    fun an_edit_moves_the_change_clock() = runBlocking<Unit> {
+        phone.install(installed(incubating).copy(unsent = Unsent()))
+        cloud.put(incubating.copy(foundDate = incubating.foundDate.minus(DatePeriod(days = 1)), updatedAtMillis = 200))
+        val repo = phone.launch()
+        val corrected = incubating.foundDate.minus(DatePeriod(days = 5))
+        repo.setFoundDate("n", corrected)
+        repo.settled()
+        assertEquals(corrected, cloud.nests.value["n"]?.nest?.foundDate)
+        assertEquals(corrected, repo.state.value.nest("n")?.foundDate)
+    }
+
     @Test
     fun a_write_that_comes_in_between_is_merged_not_overwritten() = runBlocking<Unit> {
         phone.install(installed(incubating).copy(unsent = Unsent()))

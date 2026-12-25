@@ -7,6 +7,7 @@ import com.carettafriends.domain.AppState
 import com.carettafriends.domain.GeoPoint
 import com.carettafriends.domain.Nest
 import com.carettafriends.domain.Profile
+import com.carettafriends.domain.Unsent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +60,12 @@ class FormSaveTest {
             foundBy = "Dune Keeper", foundByUserId = "me",
         )
         assertNull(nestLockedText(nest, state, s))
+        assertNull(notSharedText(nest, state, s))
+        val waits = state.copy(unsent = Unsent(nests = mapOf("n" to nest)))
+        assertEquals(s.notSentYet, notSharedText(nest, waits, s))
+        assertEquals(s.notAccepted, notSharedText(nest, waits.copy(refused = setOf("n")), s))
+        assertEquals(s.notAccepted, notSharedText(nest.copy(foundByUserId = "somebody"), waits, s), "locked, and yet on its way?")
+
         val reason = nestLockedText(nest.copy(foundByUserId = "somebody"), state, s)
         assertEquals(true, reason?.contains("Dune Keeper"))
     }

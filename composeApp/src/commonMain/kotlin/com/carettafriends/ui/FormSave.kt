@@ -81,3 +81,10 @@ fun SaveFailure(form: FormSave, s: AppStrings) {
         Text(it, color = caretta.risk, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     }
 }
+
+/** What the nest screen says while the others can't see what is recorded here; null once they can. */
+fun notSharedText(nest: Nest, state: AppState, s: AppStrings): String? = when {
+    nest.id !in state.waiting.nests -> null
+    state.isRefused(nest) -> s.notAccepted
+    else -> s.notSentYet
+}

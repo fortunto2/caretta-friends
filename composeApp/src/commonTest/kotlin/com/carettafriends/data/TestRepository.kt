@@ -139,7 +139,8 @@ internal suspend fun eventually(what: String, check: suspend () -> Boolean) = tr
     throw AssertionError("never happened: $what")
 }
 
-/** The server: keeps the nests it was given, each write a new revision, and remembers every write.
+/** The server: keeps the nests it was given, each write a new revision, and remembers every write. A
+ *  row takes changes from its owner only, and like the real one it doesn't say that this was the reason.
  *  Pulls wait until [online] is completed. */
 internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : CloudBackend {
     /** Nests written to it, on top of [remoteNests]. */
@@ -175,7 +176,8 @@ internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : Cl
     override suspend fun pushNest(nest: Nest, communityId: String, ownerId: String, revision: String?): PushResult {
         val result = write(nest.id)
         if (result != PushResult.SENT) return result
-        if (pullNest(nest.id)?.revision != revision) return PushResult.STALE
+        val there = pullNest(nest.id)
+        if (there?.revision != revision || there != null && there.ownerId != ownerId) return PushResult.STALE
         put(nest)
         nestPushes.update { it + nest }
         pushedNests.complete(nest)

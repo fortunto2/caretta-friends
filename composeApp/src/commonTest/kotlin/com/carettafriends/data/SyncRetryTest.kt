@@ -148,6 +148,8 @@ class SyncRetryTest {
         delay(300)
         assertEquals(setOf(bad, busy), repo.state.value.waiting.nests.keys)
         assertEquals(setOf(badMarker), repo.state.value.waiting.markers)
+        val s = repo.state.value
+        assertEquals(listOf(true, false), listOf(bad, busy).map { s.isRefused(s.nest(it)!!) }, "\"keeps trying\" is true of one only")
         val asked = phone.cloud.tried.value.dropWhile { it != good }.drop(1)
         assertTrue(bad !in asked, "the refused record was sent again and again")
         assertTrue(busy in asked, "a server that was busy was not asked again")
@@ -204,6 +206,6 @@ class SyncRetryTest {
 
     @Test
     fun the_waiting_message_exists_in_every_language() {
-        assertEquals(3, listOf("en", "ru", "tr").map { appStrings(it).notSentYet }.toSet().size)
+        assertEquals(6, listOf("en", "ru", "tr").map { appStrings(it) }.flatMap { listOf(it.notSentYet, it.notAccepted) }.toSet().size)
     }
 }
