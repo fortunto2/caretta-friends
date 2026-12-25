@@ -191,6 +191,23 @@ Everything else automatic / smart-default. Offline-first: capture works with no 
 - **⏳ Nearest nest ≤10 m** — CoreLocation region monitoring / continuous distance → local notification or a
   Live Activity ("ты у гнезда"). Great field UX.
 
+### Release Android 1.0.8 (9) / iOS 1.0.4 (9), prepared 2026-12-25
+
+- **Server first, then the apps.** `0011_private_nest_reads` is applied to production and the photo
+  Worker with the access check is deployed (needs the secret `SUPABASE_ANON_KEY`). Old app versions
+  keep working with both.
+- **`0012_anonymous_after_deletion` is NOT applied.** It erases the names of deleted accounts from
+  their records for good, so it needs a backup and Rustam's word first.
+- Exporting the iOS archive needs the system rsync on both ends: run `xcodebuild -exportArchive` with
+  `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, otherwise Homebrew's rsync answers and it ends in "Copy failed".
+- Known gaps, all older than this release:
+  - A nest saved offline under an account the phone never noted stays on that phone, unsent.
+  - An observation waiting for a nest that an admin retires meanwhile is dropped with the nest.
+  - Android: Save tapped while a replacement photo is still being read keeps the previous photo.
+  - iOS: a finished walk that could not be stored is lost if the system closes the app.
+  - Two offline phones can give two nests the same field code.
+  - The iOS camera prints the volunteer's name into the picture.
+
 ### Production release 1.0.5 — staged, ONE click left (2026-08-07)
 
 Everything for the Play **production** launch is staged; what remains is pressing
