@@ -144,6 +144,7 @@ class AppStrings(private val m: Map<String, String>, val months: List<String>) {
     val saveNotYours: String get() = m.getValue("saveNotYours")
     val nestLocked: String get() = m.getValue("nestLocked")
     val notSentYet: String get() = m.getValue("notSentYet")
+    val notAccepted: String get() = m.getValue("notAccepted")
     val maybeSameNest: String get() = m.getValue("maybeSameNest")
     val sameCodeElsewhere: String get() = m.getValue("sameCodeElsewhere")
     val saveFalseCrawl: String get() = m.getValue("saveFalseCrawl")
@@ -466,6 +467,7 @@ private fun enStrings() = AppStrings(
         "saveNotYours" to "Not saved: only the account that recorded this nest can add to it for now. What you entered is still here.",
         "nestLocked" to "🔒 Recorded from another account (%s). For now only that account can add to this nest: anything entered here would not reach the others.",
         "notSentYet" to "📡 Saved on this phone, not shared with the others yet. The app keeps trying by itself.",
+        "notAccepted" to "⚠️ The server did not accept what was recorded here. It stays on this phone, the others do not see it.",
         "maybeSameNest" to "This may be the same nest as %s. Both records are kept.",
         "sameCodeElsewhere" to "Another nest has the code %s too. Tell them apart by the beach, date and finder:",
         "saveFalseCrawl" to "Save false crawl 🌀",
@@ -781,6 +783,7 @@ private fun ruStrings() = AppStrings(
         "saveNotYours" to "Не сохранено: пока дополнять это гнездо может только аккаунт, с которого его отметили. Всё введённое осталось здесь.",
         "nestLocked" to "🔒 Отмечено с другого аккаунта (%s). Пока дополнять это гнездо может только он: введённое здесь не дошло бы до остальных.",
         "notSentYet" to "📡 Сохранено на этом телефоне, остальные пока не видят. Приложение само отправит, когда получится.",
+        "notAccepted" to "⚠️ Сервер не принял то, что записано здесь. Запись остаётся на этом телефоне, остальные её не видят.",
         "maybeSameNest" to "Возможно, это то же гнездо, что и %s. Обе записи сохранены.",
         "sameCodeElsewhere" to "Код %s есть ещё у одного гнезда. Различайте их по пляжу, дате и тому, кто нашёл:",
         "saveFalseCrawl" to "Сохранить ложный выход 🌀",
@@ -1096,6 +1099,7 @@ private fun trStrings() = AppStrings(
         "saveNotYours" to "Kaydedilmedi: şimdilik bu yuvaya yalnızca onu kaydeden hesap ekleme yapabilir. Girdiğiniz her şey burada duruyor.",
         "nestLocked" to "🔒 Başka bir hesaptan kaydedildi (%s). Şimdilik bu yuvaya yalnızca o hesap ekleme yapabilir: buraya girilenler diğerlerine ulaşmaz.",
         "notSentYet" to "📡 Bu telefonda kayıtlı, diğerleri henüz görmüyor. Uygulama kendiliğinden göndermeyi dener.",
+        "notAccepted" to "⚠️ Sunucu burada kaydedileni kabul etmedi. Kayıt bu telefonda duruyor, diğerleri görmüyor.",
         "maybeSameNest" to "Bu, %s ile aynı yuva olabilir. İki kayıt da saklanıyor.",
         "sameCodeElsewhere" to "%s kodu başka bir yuvada da var. Plaja, tarihe ve bulan kişiye göre ayırt edin:",
         "saveFalseCrawl" to "Boş çıkışı kaydet 🌀",

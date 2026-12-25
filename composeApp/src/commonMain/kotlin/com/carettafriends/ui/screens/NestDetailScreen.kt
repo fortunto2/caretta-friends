@@ -78,6 +78,7 @@ import com.carettafriends.ui.PickedPhoto
 import com.carettafriends.ui.PlatformChoiceDialog
 import com.carettafriends.ui.SaveFailure
 import com.carettafriends.ui.nestLockedText
+import com.carettafriends.ui.notSharedText
 import com.carettafriends.ui.rememberFormSave
 import com.carettafriends.ui.rememberGalleryPicker
 import com.carettafriends.ui.theme.caretta
@@ -230,7 +231,7 @@ fun NestDetailScreen(
                 StatusPill(n.status, s)
             }
 
-            if (n.id in state.waiting.nests) NoticeBox(s.notSentYet, c.warn)
+            notSharedText(n, state, s)?.let { NoticeBox(it, c.warn) }
             remember(n, state.nests) { state.lookAlikes(n) }.take(MAX_LOOK_ALIKES).forEach {
                 NoticeBox(lookAlikeText(it, state, s), c.muted)
             }

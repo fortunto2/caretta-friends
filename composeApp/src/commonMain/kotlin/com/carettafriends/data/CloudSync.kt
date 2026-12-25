@@ -6,6 +6,7 @@ import com.carettafriends.domain.Nest
 import com.carettafriends.domain.Unsent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -25,10 +26,6 @@ internal class CloudSync(
 ) {
     /** One record at a time, and never beside a merge: an older answer can't land on a newer one. */
     private val lock = Mutex()
-
-    /** Records the server won't take as they are. Asked again after a restart or a sign-in, not on
-     *  every retry: they stay in the list, but must not keep the radio busy. */
-    private val refused = mutableSetOf<String>()
 
     /** Beaches known to be on the server. A nest is accepted only once its beach is there. */
     private val beachesThere = mutableSetOf<String>()
@@ -63,9 +60,9 @@ internal class CloudSync(
     /** False if [send] should be tried again later. A server that can't take this one may take the
      *  next; no connection at all ends the round, because it is thrown past here. */
     private suspend fun attempt(id: String, send: suspend () -> PushResult): Boolean {
-        if (id in refused) return true
+        if (id in state.value.refused) return true
         try {
-            if (send() == PushResult.REFUSED) refused += id
+            if (send() == PushResult.REFUSED) state.update { it.copy(refused = it.refused + id) }
             return true
         } catch (e: CloudBusy) {
             return false
@@ -86,7 +83,7 @@ internal class CloudSync(
             val s = state.value
             val mine = s.nest(id)
             if (mine == null || there?.retired == true) return dropNest(id)
-            if (there != null && there?.ownerId != uid) return PushResult.REFUSED
+            there?.let { if (it.ownerId != uid) return settleWithForeign(it.nest) }
             val theirs = there?.nest?.let { repairTimestamps(listOf(it)).single() }
             val merged = if (theirs == null) mine.copy(foundByUserId = uid) else mergeNest(s.waiting.nests[id], mine, theirs)
             val result = if (merged == theirs) PushResult.SENT else cloud.pushNest(merged, community, uid, there?.revision)
@@ -109,6 +106,13 @@ internal class CloudSync(
         )
     }
 
+    /** The row belongs to another account, possibly an earlier one of this phone, and won't change for
+     *  us. Without anything of ours missing from it, there is nothing left to send. */
+    private fun settleWithForeign(there: Nest): PushResult {
+        val after = state.updateAndGet { it.withServerNests(listOf(there), emptySet()) }
+        return if (there.id in after.waiting.nests) PushResult.REFUSED else PushResult.SENT
+    }
+
     private fun dropNest(id: String): PushResult {
         state.update { s ->
             s.copy(nests = s.nests.filterNot { it.id == id }, unsent = s.waiting.copy(nests = s.waiting.nests - id))
@@ -123,7 +127,7 @@ internal class CloudSync(
     }
 
     /** Another account may be allowed what the last one wasn't. */
-    suspend fun forgetRefusals() = lock.withLock { refused.clear() }
+    suspend fun forgetRefusals() = lock.withLock { state.update { it.copy(refused = emptySet()) } }
 
     /** Fetch what everybody recorded and merge it in. Throws if the server can't be reached. */
     suspend fun pull() {

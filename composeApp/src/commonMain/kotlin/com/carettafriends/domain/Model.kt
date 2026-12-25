@@ -424,6 +424,9 @@ data class AppState(
      *  otherwise iOS had to rebuild the screen to read it, throwing away everything typed so far.
      *  Transient: a photo in flight must never survive a relaunch. */
     @Transient val pendingPhoto: PendingPhotoRef? = null,
+    /** Ids of [unsent] records the server won't take as they are. They stay in the list, but are not
+     *  asked about again until a restart (hence transient) or a sign-in. */
+    @Transient val refused: Set<String> = emptySet(),
 ) {
     fun beach(id: String): Beach? = beaches.firstOrNull { it.id == id }
     fun nest(id: String): Nest? = nests.firstOrNull { it.id == id }
@@ -468,6 +471,9 @@ data class AppState(
         n.id !in waiting.nests || waiting.nests[n.id] != null -> false
         else -> n.foundByUserId == null || n.foundByUserId in myUserIds
     }
+
+    /** Of a nest in [waiting]: has the server said no to it, or is it bound to? */
+    fun isRefused(n: Nest): Boolean = n.id in refused || !canEdit(n)
 
     /** May this volunteer record a patrol? Signed in (their walk is attributable) and holding a
      *  role — see [Profile.hasRole]. Stated here so screens don't each invent their own rule. */

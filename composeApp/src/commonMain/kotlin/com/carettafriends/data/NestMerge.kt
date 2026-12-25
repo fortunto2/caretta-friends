@@ -82,6 +82,27 @@ private fun <T> union(mine: List<T>, theirs: List<T>, id: (T) -> String, both: (
     return theirs.map { t -> left.remove(id(t))?.let { both(it, t) } ?: t } + left.values
 }
 
+/** What volunteers put in, without what the app fills in by itself: weather, the change clock, and
+ *  where this phone keeps a picture. */
+private fun Nest.entered(): Nest = copy(
+    airTempC = null, rainMm7d = null, temps = emptyList(), lastTempDay = 0,
+    predictedFemaleLow = null, predictedFemaleHigh = null, updatedAtMillis = 0,
+    photos = photos.map { it.copy(localUri = null) },
+    updates = updates.map { it.copy(photo = it.photo?.copy(localUri = null)) }.sortedBy { it.id },
+)
+
+/** Change a nest and put it among the ones to send, unless the server wouldn't take it. */
+internal fun AppState.withNest(nestId: String, transform: (Nest) -> Nest): AppState {
+    val before = nest(nestId) ?: return this
+    return copy(
+        nests = nests.map { if (it.id == nestId) transform(it) else it },
+        unsent = when {
+            nestId in waiting.nests || !canEdit(before) -> waiting
+            else -> waiting.copy(nests = waiting.nests + (nestId to before))
+        },
+    )
+}
+
 /** This state with the nests the server has, less the ones an admin retired. */
 internal fun AppState.withServerNests(remote: List<Nest>, gone: Set<String>): AppState {
     val byId = nests.associateByTo(LinkedHashMap()) { it.id }
@@ -93,12 +114,14 @@ internal fun AppState.withServerNests(remote: List<Nest>, gone: Set<String>): Ap
         // No volunteer has touched it since we last had it from there: a difference is an admin's
         // correction, and that may go back.
         val corrected = !waits && local?.updatedAtMillis == r.updatedAtMillis
-        byId[r.id] = if (corrected) {
-            merged.copy(status = r.status, excavation = r.excavation, foundDate = r.foundDate)
-        } else {
-            merged
+        // Another account's row never takes our weather readings, so they are no reason to wait.
+        val nothingToSend = r.foundByUserId != profile.userId && merged.entered() == r.entered()
+        byId[r.id] = when {
+            corrected -> merged.copy(status = r.status, excavation = r.excavation, foundDate = r.foundDate)
+            nothingToSend -> merged.copy(updatedAtMillis = r.updatedAtMillis)
+            else -> merged
         }
-        if (merged == r) {
+        if (merged == r || nothingToSend) {
             unsentNests.remove(r.id)
         } else if (waits || !corrected && canEdit(merged)) {
             unsentNests[r.id] = r   // ours has more than the server's: send it (again)

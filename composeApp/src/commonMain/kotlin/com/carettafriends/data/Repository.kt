@@ -950,18 +950,6 @@ class CarettaRepository internal constructor(
     /** Most-recent patrol (for the map status pill), or null if none recorded yet. */
     fun lastPatrol(): Patrol? = _state.value.patrols.lastOrNull()
 
-    /** Change a nest and put it among the ones to send, unless the server wouldn't take it. */
-    private fun AppState.withNest(nestId: String, transform: (Nest) -> Nest): AppState {
-        val before = nest(nestId) ?: return this
-        return copy(
-            nests = nests.map { if (it.id == nestId) transform(it) else it },
-            unsent = when {
-                nestId in waiting.nests || !canEdit(before) -> waiting
-                else -> waiting.copy(nests = waiting.nests + (nestId to before))
-            },
-        )
-    }
-
     /** A background change to a nest (weather, photo uploaded): nobody waits for it, and the saver
      *  retries. What a volunteer enters goes through [commitNest]; only that moves the change clock, or
      *  a phone that fetched the weather would look newer than one that counted the eggs. */
