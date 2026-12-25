@@ -191,13 +191,15 @@ Everything else automatic / smart-default. Offline-first: capture works with no 
 - **⏳ Nearest nest ≤10 m** — CoreLocation region monitoring / continuous distance → local notification or a
   Live Activity ("ты у гнезда"). Great field UX.
 
-### Release Android 1.0.8 (9) / iOS 1.0.4 (9), prepared 2026-12-25
+### Release Android 1.0.8 (9) / iOS 1.0.4 (9), 2026-12-26
 
 - **Server first, then the apps.** `0011_private_nest_reads` is applied to production and the photo
   Worker with the access check is deployed (needs the secret `SUPABASE_ANON_KEY`). Old app versions
   keep working with both.
-- **`0012_anonymous_after_deletion` is NOT applied.** It erases the names of deleted accounts from
-  their records for good, so it needs a backup and Rustam's word first.
+- `0012_anonymous_after_deletion` is applied to production too (2026-12-26, on Rustam's word, after an
+  encrypted copy of the rows it changed: 14 retired nests and 2 patrols).
+- iOS 1.0.4 (9) was submitted to App Review on 2026-12-26. Android 1.0.8 (9) is built and signed; its
+  upload needs a browser signed in to the Play Console.
 - Exporting the iOS archive needs the system rsync on both ends: run `xcodebuild -exportArchive` with
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, otherwise Homebrew's rsync answers and it ends in "Copy failed".
 - Known gaps, all older than this release:
