@@ -4,6 +4,8 @@ import com.carettafriends.domain.AppState
 import com.carettafriends.domain.Nest
 import com.carettafriends.domain.NestStatus
 import com.carettafriends.domain.PhotoRef
+import com.carettafriends.domain.UpdateKind
+import com.carettafriends.domain.Visibility
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 
@@ -139,6 +141,24 @@ internal fun AppState.withServerNests(remote: List<Nest>, gone: Set<String>): Ap
         unsent = waiting.copy(nests = unsentNests - gone),
     )
 }
+
+/**
+ * A private nest that, as far as this phone can tell, somebody else recorded.
+ *
+ * No when in doubt. The server takes changes to a nest from its finder only, so a timeline entry
+ * signed by anyone else was made on this phone. An entry without a uid was written before its author
+ * first got one: FOUND is always the finder's, any other goes by the name on it, and versions before
+ * 2026-08 left no name, so a comment of theirs may be ours. A photo file taken here or our own name
+ * on the nest mean the finder may be an earlier uid of ours.
+ */
+internal fun AppState.looksForeign(n: Nest, store: FileStore): Boolean =
+    n.visibility == Visibility.PRIVATE && n.foundByUserId != null && n.foundByUserId !in myUserIds &&
+        n.updates.all {
+            it.authorUserId == n.foundByUserId ||
+                it.authorUserId == null && (it.kind == UpdateKind.FOUND || it.author == n.foundBy)
+        } &&
+        !n.foundBy.equals(profile.displayName, ignoreCase = true) &&
+        n.photos.none { photo -> photo.localUri?.let { store.existsAbs(it) } == true }
 
 /**
  * Give every timeline entry a real timestamp.

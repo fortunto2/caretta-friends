@@ -23,6 +23,7 @@ internal class CloudSync(
     private val state: MutableStateFlow<AppState>,
     private val auth: AuthBackend,
     private val cloud: CloudBackend,
+    private val store: FileStore,
 ) {
     /** One record at a time, and never beside a merge: an older answer can't land on a newer one. */
     private val lock = Mutex()
@@ -126,6 +127,26 @@ internal class CloudSync(
         beachesThere += id
     }
 
+    /**
+     * Private nests that look like somebody else's and that the server didn't send. One could be ours,
+     * recorded under a uid this phone never noted down and never sent: offered once a start, the server
+     * keeps it if it has none by that id. Returns the ones it took, which are ours now.
+     */
+    private suspend fun claimDoubtful(uid: String, there: Set<String>): List<Nest> {
+        val s = state.value
+        val doubtful = s.hiddenNests + s.nests.filter { s.looksForeign(it, store) }
+        return doubtful.filter { it.id !in there && it.id !in s.refused }.mapNotNull { nest ->
+            val ours = nest.copy(foundByUserId = uid)
+            var taken = false
+            attempt(nest.id) {
+                sendBeach(nest.beachId)
+                taken = cloud.pushNest(ours, s.community.id, uid, revision = null) == PushResult.SENT
+                if (taken) PushResult.SENT else PushResult.REFUSED
+            }
+            ours.takeIf { taken }
+        }
+    }
+
     /** Another account may be allowed what the last one wasn't. */
     suspend fun forgetRefusals() = lock.withLock { state.update { it.copy(refused = emptySet()) } }
 
@@ -146,9 +167,17 @@ internal class CloudSync(
             val goneNests = runCatching { cloud.pullDeletedIds("nests") }.getOrDefault(emptySet())
             val goneMarkers = runCatching { cloud.pullDeletedIds("markers") }.getOrDefault(emptySet())
             val gonePatrols = runCatching { cloud.pullDeletedIds("patrols") }.getOrDefault(emptySet())
+            val uid = auth.currentUserId()
+            val there = remoteNests.map { it.id }.toSet() + goneNests
+            val claimed = if (uid == null) emptyList() else claimDoubtful(uid, there)
             state.update { s ->
-                val merged = s.withServerNests(remoteNests, goneNests)
+                val merged = s.copy(nests = s.nests + s.hiddenNests).withServerNests(remoteNests + claimed, goneNests)
+                // With no uid nobody can tell whose a nest is: then everything stays where it was.
+                val before = s.hiddenNests.map { it.id }.toSet()
+                val (hidden, shown) = merged.nests.partition { if (uid != null) s.looksForeign(it, store) else it.id in before }
                 merged.copy(
+                    nests = shown,
+                    hiddenNests = hidden,
                     // Normalize again: the cloud may still hold ghosts we can't delete via RLS, so keep them
                     // off the map here (remote-wins merge would otherwise reintroduce them).
                     beaches = normalizeBeaches(mergeBeaches(s.beaches, remoteBeaches), s.community.id),

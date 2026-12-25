@@ -34,7 +34,8 @@ internal val testJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 internal val TEST_POINT = GeoPoint(1.234567, 2.345678)
 
 /** One phone: a private directory and a repository with no network behind it. */
-internal class TestPhone(val cloud: FakeCloud = FakeCloud()) {
+internal class TestPhone(val cloud: FakeCloud = FakeCloud(), uid: String? = ME, renewed: String? = uid) {
+    val auth = FakeAuth(uid, renewed)
     val dir: Path = (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "caretta-${newUuid()}")
         .also { FileSystem.SYSTEM.createDirectories(it) }
     val disk = FaultyFileSystem(FileSystem.SYSTEM)
@@ -54,7 +55,7 @@ internal class TestPhone(val cloud: FakeCloud = FakeCloud()) {
     ): CarettaRepository {
         val repo = CarettaRepository(
             store = store,
-            auth = FakeAuth(),
+            auth = auth,
             cloud = cloud,
             photos = photos,
             airQuality = null,
@@ -141,8 +142,13 @@ internal suspend fun eventually(what: String, check: suspend () -> Boolean) = tr
 
 /** The server: keeps the nests it was given, each write a new revision, and remembers every write. A
  *  row takes changes from its owner only, and like the real one it doesn't say that this was the reason.
- *  Pulls wait until [online] is completed. */
-internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : CloudBackend {
+ *  Pulls wait until [online] is completed. [closed] are nests it has and doesn't show us, [gone] the
+ *  ones an admin retired. */
+internal class FakeCloud(
+    private val remoteNests: List<Nest> = emptyList(),
+    private val closed: Set<String> = emptySet(),
+    private val gone: Set<String> = emptySet(),
+) : CloudBackend {
     /** Nests written to it, on top of [remoteNests]. */
     val nests = MutableStateFlow<Map<String, ServerNest>>(emptyMap())
 
@@ -177,6 +183,7 @@ internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : Cl
         val result = write(nest.id)
         if (result != PushResult.SENT) return result
         val there = pullNest(nest.id)
+        if (nest.id in closed) return PushResult.STALE
         if (there?.revision != revision || there != null && there.ownerId != ownerId) return PushResult.STALE
         put(nest)
         nestPushes.update { it + nest }
@@ -193,12 +200,18 @@ internal class FakeCloud(private val remoteNests: List<Nest> = emptyList()) : Cl
     override suspend fun pullNests(): List<Nest> =
         if (nests.value.isEmpty()) remoteNests else nests.value.values.map { it.nest }
     override suspend fun pullMarkers(): List<SimpleMarker> = emptyList()
-    override suspend fun pullDeletedIds(table: String): Set<String> = emptySet()
+    override suspend fun pullDeletedIds(table: String): Set<String> = gone
 }
 
-internal class FakeAuth : AuthBackend {
-    override suspend fun ensureSession() = AuthSession("access", "refresh", Long.MAX_VALUE, ME)
-    override fun currentUserId(): String = ME
+/** Signed in as [uid]; [renewed] is who we are once a session has been asked for. */
+internal class FakeAuth(var uid: String? = ME, private val renewed: String? = uid) : AuthBackend {
+    private var asked = false
+    override suspend fun ensureSession(): AuthSession? {
+        if (!asked) uid = renewed
+        asked = true
+        return uid?.let { AuthSession("access", "refresh", Long.MAX_VALUE, it) }
+    }
+    override fun currentUserId(): String? = uid
     override suspend fun accessToken(): String = "access"
     override fun currentEmail(): String? = null
     override suspend fun linkEmail(email: String, password: String) = AuthOutcome(false)

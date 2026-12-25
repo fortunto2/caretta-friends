@@ -233,7 +233,7 @@ class CarettaRepository internal constructor(
     /** The state the file holds now, to skip writing it twice. Guarded by [saveLock]. */
     private var saved: AppState? = null
 
-    private val sync = CloudSync(_state, auth, cloud)
+    private val sync = CloudSync(_state, auth, cloud, store)
     private val recordsWaiting = Channel<Unit>(Channel.CONFLATED)
     private val photosWaiting = Channel<Unit>(Channel.CONFLATED)
     private val pullWanted = Channel<Unit>(Channel.CONFLATED)
@@ -374,6 +374,7 @@ class CarettaRepository internal constructor(
     /** Everything that comes from the network. True once the shared records have been merged in. */
     private suspend fun refreshFromCloud(): Boolean {
         // Anonymous sign-in on first run → stable owner_id + RLS-scoped, attributable writes.
+        rememberMe()   // before a session that can't be refreshed is replaced by a new uid
         auth.ensureSession()
         val signedInAs = auth.currentEmail()
         _state.update { it.copy(accountEmail = signedInAs) }
@@ -763,7 +764,7 @@ class CarettaRepository internal constructor(
         val outcome = commit({
             // The uid may be newer than the last sync, which is what notes ours down.
             (if (owner == null) it else it.signedInAs(owner)).copy(
-                nests = it.nests + nest.copy(code = nextNestCode(it.nests)),
+                nests = it.nests + nest.copy(code = nextNestCode(it.nests + it.hiddenNests)),
                 unsent = it.waiting.copy(nests = it.waiting.nests + (id to null)),
             )
         }) {

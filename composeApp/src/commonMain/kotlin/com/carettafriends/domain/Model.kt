@@ -415,6 +415,9 @@ data class AppState(
     val communities: List<Community> = emptyList(),
     val beaches: List<Beach>,
     val nests: List<Nest>,
+    /** Other people's private nests this phone synced before the server stopped sending them. No
+     *  screen reads them. Kept, not deleted: the phone can't always prove whose an old record is. */
+    val hiddenNests: List<Nest> = emptyList(),
     val markers: List<SimpleMarker>,
     val patrols: List<Patrol>,
     val facts: List<Fact>,
