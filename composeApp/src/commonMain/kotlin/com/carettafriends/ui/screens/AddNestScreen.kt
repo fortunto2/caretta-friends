@@ -106,7 +106,7 @@ fun AddNestScreen(
     // Android captures through the system camera right here; iOS returns null and routes to its own
     // native camera screen via [onCamera].
     val cameraCapture = rememberCameraCapture(
-        onCaptured = { shot -> shot?.let { attach(it.pending()) } },
+        onCaptured = { shot -> shot?.let { draft = draft.withPhoto(it.pending(), state, locating = true) } },
         onLocated = { shot -> draft = draft.withPlaceOf(shot.pending(), state) },
     )
     val photoPath = draft.photo?.path
@@ -217,7 +217,7 @@ fun AddNestScreen(
                     Column(Modifier.weight(1f)) {
                         Text(fixPoint?.let(::coordinateLabel) ?: s.spotUnknown, color = c.deep, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
                         Text(
-                            if (fixPoint != null) s.fromExif else s.noGpsInPhoto,
+                            if (fixPoint != null) s.fromExif else if (draft.locating) s.lookingForPlace else s.noGpsInPhoto,
                             color = c.muted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -228,7 +228,7 @@ fun AddNestScreen(
             }
             // Without a fix the pin lands on the beach's centre point, not on the nest. Say so —
             // silently doing it stacked several nests on one coordinate.
-            if (fixPoint == null && markerType == MarkerType.NEST) {
+            if (fixPoint == null && !draft.locating && markerType == MarkerType.NEST) {
                 Text(s.noGpsWarn, color = c.coral, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
             }
             if (foundDate == null && markerType == MarkerType.NEST) {
@@ -398,32 +398,43 @@ fun AddNestScreen(
             val hit = repo.findDuplicate(shownPoint, photoHash, hasFix = fixPoint != null)
             if (hit == null) saveNest() else duplicate = hit
         }
+        val save = {
+            if (isViolation) {
+                form.runNew({ onDone() }) {
+                    repo.addViolation(
+                        point = shownPoint,
+                        kind = violationKind,
+                        note = "",
+                        visibility = visibility,
+                        anonymous = anonymous,
+                        beachId = selectedBeach.id,
+                    )
+                }
+            } else if (markerType == MarkerType.TRASH) {
+                form.runNew({ onDone() }) { repo.addSimpleMarker(MarkerType.TRASH, shownPoint, "") }
+            } else if (offBeachM != null) {
+                // Second gate, at the moment of saving: the warning above can be scrolled past.
+                beachSearchFailed = false
+                offBeachAsk = true
+            } else {
+                saveUnlessDuplicate()
+            }
+        }
+        // Tapped while the place of the photo is still being looked for: goes on by itself once that ends.
+        var saveAsked by remember(photoPath) { mutableStateOf(false) }
+        LaunchedEffect(draft.locating, saveAsked) {
+            if (saveAsked && !draft.locating) {
+                saveAsked = false
+                save()
+            }
+        }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 15.dp).padding(top = 8.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SaveFailure(form, s)
-            PrimaryButton(saveLabel, enabled = !form.locked) {
-                if (isViolation) {
-                    form.runNew({ onDone() }) {
-                        repo.addViolation(
-                            point = shownPoint,
-                            kind = violationKind,
-                            note = "",
-                            visibility = visibility,
-                            anonymous = anonymous,
-                            beachId = selectedBeach.id,
-                        )
-                    }
-                } else if (markerType == MarkerType.TRASH) {
-                    form.runNew({ onDone() }) { repo.addSimpleMarker(MarkerType.TRASH, shownPoint, "") }
-                } else if (offBeachM != null) {
-                    // Second gate, at the moment of saving: the warning above can be scrolled past.
-                    beachSearchFailed = false
-                    offBeachAsk = true
-                } else {
-                    saveUnlessDuplicate()
-                }
+            PrimaryButton(if (saveAsked) s.lookingForPlace else saveLabel, enabled = !form.locked && !saveAsked) {
+                saveAsked = true
             }
         }
 
@@ -456,6 +467,7 @@ fun AddNestScreen(
                                     kind = UpdateKind.OBSERVATION,
                                     body = noteText.trim(),
                                     obsDate = foundDate,
+                                    dateKnown = foundDate != null,
                                     photoPath = photoPath,
                                     photoHash = photoHash,
                                 )

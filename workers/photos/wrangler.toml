@@ -15,6 +15,8 @@ bucket_name = "caretta-nest-photos"
 # shared secret, and rotating Supabase's key needs no redeploy here.
 SUPABASE_ISSUER = "https://blameszwjkjksgttvgqi.supabase.co/auth/v1"
 SUPABASE_JWKS_URL = "https://blameszwjkjksgttvgqi.supabase.co/auth/v1/.well-known/jwks.json"
+# Before deploying: `wrangler secret put SUPABASE_ANON_KEY` (the app's publishable key). Without it other
+# people's photos answer 503. Deploy after migration 0011, which is what makes private nests unreadable.
 
 [[routes]]
 pattern = "photos.carettafriends.com"

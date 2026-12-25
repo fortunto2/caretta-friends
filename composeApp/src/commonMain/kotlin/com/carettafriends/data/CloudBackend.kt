@@ -81,7 +81,7 @@ internal fun HttpResponse.accepted(): Boolean = when (status.value) {
 private data class IdRow(val id: String)
 
 @Serializable
-private data class StoredNestRow(
+internal data class StoredNestRow(
     val id: String,
     @SerialName("owner_id") val ownerId: String? = null,
     /** Set by the server on every write (moddatetime, 0002), by whatever version of the app it came. */
@@ -92,9 +92,10 @@ private data class StoredNestRow(
     /** The row's `owner_id` is the authoritative "who logged this" — it's set server-side from the
      *  JWT and exists for every nest ever synced, including the ones recorded before the client
      *  started stamping [Nest.foundByUserId]. Lift it onto the aggregate so "my nests" works on
-     *  historic data instead of guessing from display names. */
+     *  historic data instead of guessing from display names. A row without one belongs to nobody any
+     *  more: its finder deleted the account, and a uid left in the payload must not bring them back. */
     fun nest(): Nest? = runCatching { cloudJson.decodeFromJsonElement(Nest.serializer(), payload) }.getOrNull()
-        ?.let { it.copy(foundByUserId = ownerId ?: it.foundByUserId) }
+        ?.copy(foundByUserId = ownerId)
 }
 
 private val cloudJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }

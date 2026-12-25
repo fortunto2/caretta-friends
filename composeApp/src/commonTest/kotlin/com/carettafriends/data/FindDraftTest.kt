@@ -64,6 +64,18 @@ class FindDraftTest {
         assertEquals(replaced, replaced.withPlaceOf(fromCamera, state), "the photo taken back came again")
     }
 
+    /** Save waits as long as this says so: it must end, whatever comes. */
+    @Test
+    fun the_place_is_looked_for_until_it_is_found_or_not_or_another_photo_comes() {
+        val unplaced = fromCamera.copy(lat = null, lng = null)
+        val waiting = newFindDraft(null, state).withPhoto(unplaced, state, locating = true)
+        assertEquals(true, waiting.locating)
+        assertEquals(false, waiting.withPlaceOf(fromCamera, state).locating)
+        assertEquals(false, waiting.withPlaceOf(unplaced, state).locating, "no place was found, and Save waits for ever")
+        assertEquals(false, waiting.withPhoto(fromGallery, state).locating)
+        assertEquals(false, newFindDraft(null, state).withPhoto(fromCamera, state, locating = true).locating)
+    }
+
     @Test
     fun what_the_volunteer_chose_by_hand_survives_another_photo() {
         val chosen = newFindDraft(fromGallery, state).withBeach(home).withDate(today()).withPhoto(fromGallery, state)

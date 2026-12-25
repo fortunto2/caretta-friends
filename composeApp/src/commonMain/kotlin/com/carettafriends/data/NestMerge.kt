@@ -27,7 +27,8 @@ private val LIFECYCLE = listOf(NestStatus.INCUBATING, NestStatus.HATCHING, NestS
  * later edit wins.
  *
  * Whatever a volunteer can change after the nest was recorded has to be named here. The rest is the
- * server's.
+ * server's, names and uids too: it takes them off its copy when a volunteer deletes the account
+ * (0012_anonymous_after_deletion.sql), and a phone that still has them must not fill them back in.
  */
 internal fun mergeNest(base: Nest?, local: Nest, remote: Nest): Nest {
     fun <T> later(mine: T, theirs: T) = if (local.updatedAtMillis > remote.updatedAtMillis) mine else theirs
@@ -72,7 +73,6 @@ internal fun mergeNest(base: Nest?, local: Nest, remote: Nest): Nest {
         lastTempDay = weather.lastTempDay,
         predictedFemaleLow = weather.predictedFemaleLow,
         predictedFemaleHigh = weather.predictedFemaleHigh,
-        foundByUserId = remote.foundByUserId ?: local.foundByUserId,
         updatedAtMillis = maxOf(local.updatedAtMillis, remote.updatedAtMillis),
     )
 }

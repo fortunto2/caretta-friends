@@ -27,8 +27,9 @@ import kotlinx.coroutines.sync.withLock
  * Supabase, and either half can move without touching the app.
  */
 interface PhotoStorage {
-    /** Upload [bytes] and return the stored object path, or null if storage refused this photo. Throws
-     *  when it can't be reached or can't answer now: the same upload may work later. */
+    /** Upload the photo in [bytes], without whatever the file says about where it was taken, and return
+     *  the stored object path, or null if there is no such copy or storage refused it. Throws when
+     *  storage can't be reached or can't answer now: the same upload may work later. */
     suspend fun upload(path: String, bytes: ByteArray): String?
 
     /** Fetch a stored object's bytes, or null (offline, deleted, not permitted). */
@@ -45,15 +46,17 @@ private const val PHOTO_ENDPOINT = "https://photos.carettafriends.com/o"
  * app uses, so there is one identity and one login; the Worker verifies it against Supabase's
  * published key and enforces "write only under your own uid".
  */
-class R2PhotoStorage(private val auth: AuthBackend) : PhotoStorage {
-    private val http = HttpClient()
+class R2PhotoStorage(private val auth: AuthBackend, private val http: HttpClient = HttpClient()) : PhotoStorage {
 
     override suspend fun upload(path: String, bytes: ByteArray): String? {
+        // The coordinate belongs on the nest record, not inside the file: a photo that leaves the
+        // phone should not carry its own map to a protected nesting beach.
+        val shareable = shareableImage(bytes) ?: return null
         val token = auth.accessToken() ?: throw CloudBusy("no session")
         val resp = http.put("$PHOTO_ENDPOINT/$path") {
             header("Authorization", "Bearer $token")
             contentType(ContentType.Image.JPEG)
-            setBody(bytes)
+            setBody(shareable)
         }
         return if (resp.accepted()) path else null
     }

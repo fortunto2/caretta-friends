@@ -72,7 +72,7 @@ actual fun rememberGalleryPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit {
  * Android's camera app does not reliably write GPS into the EXIF (it's an opt-in setting, off by
  * default), so we stamp our own fix into the file — a nest without coordinates is close
  * to useless in the field. If the phone has no good one yet, the photo is handed over without a place
- * and [onLocated] brings it a moment later. The file is left alone then: it may be on its way out.
+ * and [onLocated] brings it a moment later, or says that there is none. The file is left alone then: it may be on its way out.
  */
 @Composable
 actual fun rememberCameraCapture(
@@ -107,7 +107,10 @@ actual fun rememberCameraCapture(
                 )
             }
             onCaptured(shot)
-            if (shot.lat == null) lookForFix(context)?.let { onLocated(shot.copy(lat = it.lat, lng = it.lng)) }
+            if (shot.lat == null) {
+                val fix = lookForFix(context)
+                onLocated(shot.copy(lat = fix?.lat, lng = fix?.lng))
+            }
         }
     }
     val open = {

@@ -63,6 +63,20 @@ class ShoreCheckTest {
     }
 
     @Test
+    fun a_spot_without_a_shore_is_asked_about_once_a_start() = runBlocking<Unit> {
+        phone.install(installedState())
+        phone.cloud.online.complete(Unit)
+        phone.launch().recordThere()
+        // A server that fails makes the phone go through the whole round again and again.
+        phone.cloud.failing = true
+        val before = phone.cloud.pulls.value
+        val map = FakeMap(coast = emptyList(), beaches = emptyList())
+        phone.launch(map = map, networkRetryMs = 20)
+        eventually("four more rounds") { phone.cloud.pulls.value >= before + 4 }
+        assertEquals(1, map.asked.value)
+    }
+
+    @Test
     fun asking_twice_about_a_spot_does_not_grow_the_map() {
         val coast = listOf(listOf(nextBay, GeoPoint(1.5, 2.6)))
         val once = installedState().withShore(emptyList(), coast)

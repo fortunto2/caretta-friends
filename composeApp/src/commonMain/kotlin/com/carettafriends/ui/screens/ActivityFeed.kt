@@ -98,7 +98,7 @@ fun activityFeed(
                 title = n.code,
                 subtitle = timelineBody(u, n, s),
                 date = u.obsDate?.let { fmtDate(it, s) }
-                    ?: if (u.dateLabel.isBlank() || u.dateLabel == "Today") s.today else u.dateLabel,
+                    ?: if (!u.dateKnown) s.dateUnknown else if (u.dateLabel.isBlank() || u.dateLabel == "Today") s.today else u.dateLabel,
                 millis = u.createdEpochMillis,
                 nestId = n.id,
             )

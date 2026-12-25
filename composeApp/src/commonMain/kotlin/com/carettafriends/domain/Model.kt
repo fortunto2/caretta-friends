@@ -178,6 +178,8 @@ data class NestUpdate(
     /** The real date this update REFERS to (back-datable — "found 3 days ago, photo arrived today").
      *  null → a live update, shown as [dateLabel]. When set, the timeline shows this date. */
     val obsDate: LocalDate? = null,
+    /** False: its photo doesn't say when it was taken, so the day it was added is not the day it shows. */
+    val dateKnown: Boolean = true,
     /** A photo attached to this timeline entry — builds the nest's photo history over time. */
     val photo: PhotoRef? = null,
 )

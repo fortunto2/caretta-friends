@@ -6,19 +6,22 @@
  * against Supabase's published JWKS — no shared secret to leak or rotate) and applies the same
  * trust model as the nest rows themselves:
  *
- *   READ   any signed-in volunteer. Nest photos are shared evidence, never public — the images
- *          carry the GPS of a protected nesting beach.
+ *   READ   your own photos, and those of a nest you may read: the database decides, asked as you,
+ *          so a private nest's photos are as private as the nest (migration 0011).
  *   WRITE  only under your own uid prefix, so nobody can overwrite someone else's photo.
  *   DELETE not offered at all: field records are not destroyed from the app.
  *
  * Object keys are `<uid>/<nest-id>/<photo-id>.jpg`.
  */
 import { withErrorReporting } from "superduper-site-kit/errors";
+import { cleanHeic, cleanJpeg, cleanPng } from './metadata.ts';
 
 interface Env {
 	PHOTOS: R2Bucket;
 	SUPABASE_ISSUER: string;
 	SUPABASE_JWKS_URL: string;
+	/** The app's publishable key: Supabase's gateway wants it beside the volunteer's token. */
+	SUPABASE_ANON_KEY: string;
 }
 
 interface Claims {
@@ -36,18 +39,30 @@ const JWKS_TTL_MS = 60 * 60 * 1000;
 const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
 
 /** What a nest photo may be. The magic bytes are checked, not the caller's Content-Type. */
-const IMAGE_SIGNATURES: { name: string; type: string; test: (b: Uint8Array) => boolean }[] = [
-	{ name: 'jpeg', type: 'image/jpeg', test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+const IMAGE_SIGNATURES: {
+	name: string;
+	type: string;
+	test: (b: Uint8Array) => boolean;
+	clean: (b: Uint8Array) => Uint8Array | null;
+}[] = [
+	{
+		name: 'jpeg',
+		type: 'image/jpeg',
+		test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+		clean: cleanJpeg,
+	},
 	{
 		name: 'png',
 		type: 'image/png',
 		test: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+		clean: cleanPng,
 	},
 	{
 		// HEIC/HEIF: "....ftyp" then a brand.
 		name: 'heic',
 		type: 'image/heic',
 		test: (b) => b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70,
+		clean: cleanHeic,
 	},
 ];
 
@@ -125,6 +140,30 @@ function objectKey(url: URL): string | null {
 	return key;
 }
 
+/** For the whole answer. The app downloads photos one at a time, so a stalled lookup would hold up the rest. */
+const LOOKUP_TIMEOUT_MS = 5_000;
+
+function mentions(value: unknown, key: string): boolean {
+	if (typeof value !== 'object' || value === null) return false;
+	return (value as { remotePath?: unknown }).remotePath === key || Object.values(value).some((v) => mentions(v, key));
+}
+
+/** May this volunteer see the photo? Throws when the database can't answer: never guess "yes". */
+async function mayRead(key: string, claims: Claims, token: string, env: Env): Promise<boolean> {
+	if (key.startsWith(`${claims.sub}/`)) return true;
+	const [, nestId, photo, ...rest] = key.split('/');
+	if (!nestId || !photo || rest.length > 0) return false;
+	if (!env.SUPABASE_ANON_KEY) throw new Error('SUPABASE_ANON_KEY is not set');
+	const url = new URL('/rest/v1/nests', env.SUPABASE_ISSUER);
+	url.search = new URLSearchParams({ select: 'payload', deleted_at: 'is.null', id: `eq.${nestId}` }).toString();
+	const res = await fetch(url, {
+		headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: `Bearer ${token}` },
+		signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+	});
+	if (!res.ok) throw new Error(`nests ${res.status}`);
+	return mentions(await res.json(), key);
+}
+
 const handler = {
 	async fetch(request: Request, env: Env): Promise<Response> {
 		const url = new URL(request.url);
@@ -140,6 +179,13 @@ const handler = {
 		if (!claims) return new Response('Unauthorized', { status: 401 });
 
 		if (request.method === 'GET' || request.method === 'HEAD') {
+			const allowed = await mayRead(key, claims, token, env).catch((e) => {
+				console.error('photo access check failed', e);
+				return null;
+			});
+			if (allowed === null) return new Response('Try again later', { status: 503 });
+			// The same answer as for a missing photo: a private nest is not confirmed to exist.
+			if (!allowed) return new Response('Not found', { status: 404 });
 			const object = await env.PHOTOS.get(key);
 			if (!object) return new Response('Not found', { status: 404 });
 			const headers = new Headers();
@@ -164,11 +210,19 @@ const handler = {
 			if (body.byteLength > MAX_PHOTO_BYTES) return new Response('Payload too large', { status: 413 });
 
 			// Trust the bytes, not the header: a Content-Type is whatever the caller typed.
-			const head = new Uint8Array(body.slice(0, 12));
-			const format = IMAGE_SIGNATURES.find((s) => s.test(head));
+			const bytes = new Uint8Array(body);
+			const format = IMAGE_SIGNATURES.find((s) => s.test(bytes));
 			if (!format) return new Response('Unsupported media type', { status: 415 });
 
-			await env.PHOTOS.put(key, body, { httpMetadata: { contentType: format.type } });
+			// No location goes into the bucket. Refused is a file whose metadata we can't find our way
+			// through: a damaged photo, or a video behind a photo's name. The nest itself still syncs, but
+			// its photo stays on the phone that took it. The versions in the stores at the end of 2026
+			// (Android 1.0.7, iOS 1.0.3) offer it again at every launch and say nothing; later ones make
+			// a clean copy themselves.
+			const clean = format.clean(bytes);
+			if (!clean) return new Response('Cannot remove the metadata from this file', { status: 415 });
+
+			await env.PHOTOS.put(key, clean, { httpMetadata: { contentType: format.type } });
 			return new Response(JSON.stringify({ key }), {
 				status: 201,
 				headers: { 'Content-Type': 'application/json' },

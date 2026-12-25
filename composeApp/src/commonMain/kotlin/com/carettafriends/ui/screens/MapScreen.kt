@@ -25,9 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,7 +35,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.carettafriends.data.MapPin
-import com.carettafriends.data.SaveOutcome
 import com.carettafriends.data.mapPins
 import com.carettafriends.domain.AppState
 import com.carettafriends.domain.GeoPoint
@@ -46,6 +43,8 @@ import com.carettafriends.domain.Nest
 import com.carettafriends.domain.NestStatus
 import com.carettafriends.domain.SimpleMarker
 import com.carettafriends.domain.nearestBeach
+import com.carettafriends.ui.FinishedWalk
+import com.carettafriends.ui.WalkSave
 import com.carettafriends.ui.DialogAction
 import com.carettafriends.ui.DialogStyle
 import com.carettafriends.ui.PlatformChoiceDialog
@@ -67,8 +66,8 @@ fun MapScreen(
     onOpenCommunity: (String) -> Unit = {},
     focus: com.carettafriends.domain.GeoPoint? = null,
     onFocusConsumed: () -> Unit = {},
-    /** Needed to save a finished patrol. Null where patrols are recorded outside Compose (iOS). */
-    repo: com.carettafriends.data.CarettaRepository? = null,
+    /** Saves a finished patrol. Null where patrols are recorded outside Compose (iOS). */
+    walks: WalkSave? = null,
 ) {
     val c = caretta
     val s = com.carettafriends.content.appStrings(state.profile.language)
@@ -77,29 +76,6 @@ fun MapScreen(
     var airExpanded by remember { mutableStateOf(false) }
     // Patrol recording (Android); null on iOS, which records in its native map shell.
     val patrol = rememberPatrolRecorder(state.profile.language)
-    var savedPatrolId by remember { mutableStateOf<String?>(null) }
-    val patrolSave = rememberCoroutineScope()
-    // A finished walk stays here until it is on disk: it can't be walked again.
-    var unsavedWalk by remember { mutableStateOf<FinishedWalk?>(null) }
-    var savingWalk by remember { mutableStateOf(false) }
-    // What to do again after the phone couldn't store it; not null while the volunteer is told.
-    var saveAgain by remember { mutableStateOf<(() -> Unit)?>(null) }
-    fun saveWalk() {
-        val walk = unsavedWalk ?: return
-        if (savingWalk || repo == null) return
-        savingWalk = true
-        patrolSave.launch {
-            val id = repo.addPatrol(walk.beachId, walk.meters, walk.track, walk.seconds)
-            if (id != null) unsavedWalk = null else saveAgain = { saveWalk() }
-            savedPatrolId = id
-            savingWalk = false
-        }
-    }
-    fun publishWalk(id: String) {
-        patrolSave.launch {
-            if (repo?.publishPatrol(id) == SaveOutcome.NOT_WRITTEN) saveAgain = { publishWalk(id) }
-        }
-    }
     // Bumped by the "locate me" button; the map actual animates onto the user's own position.
     var recenterTick by remember { mutableStateOf(0) }
     // Patrol recording is a coordinator's tool: a signed-in member with a role, not a passer-by.
@@ -196,21 +172,20 @@ fun MapScreen(
         ) {
             MapToolButton("📍", c.surface) { recenterTick++ }
             if (canPatrol) {
-                val glyph = if (recording) "⏹" else if (unsavedWalk != null) "💾" else "🥾"
+                val glyph = if (recording) "⏹" else if (walks?.unsaved != null) "💾" else "🥾"
                 MapToolButton(glyph, if (recording) c.sea else c.surface) {
                     if (recording) {
                         val track = patrol.stop()
                         // A stroll of a few steps isn't a patrol — don't clutter the record.
-                        if (track.size >= 2 && patrol.meters >= 20 && repo != null) {
+                        if (track.size >= 2 && patrol.meters >= 20 && walks != null) {
                             val beachId = nearestBeach(track.first(), state.beaches)?.first?.id
                                 ?: state.beaches.firstOrNull()?.id
                             if (beachId != null) {
-                                unsavedWalk = FinishedWalk(beachId, patrol.meters, track, patrol.seconds)
-                                saveWalk()
+                                walks.save(FinishedWalk(beachId, patrol.meters, track, patrol.seconds))
                             }
                         }
-                    } else if (unsavedWalk != null) {
-                        saveWalk()
+                    } else if (walks?.unsaved != null) {
+                        walks.retry()
                     } else {
                         patrol.start()
                     }
@@ -240,23 +215,23 @@ fun MapScreen(
 
         // Saved walks stay on the phone until the volunteer chooses to share them — routes are not
         // published automatically (they map exactly where the nests are, and where a person walks).
-        savedPatrolId?.let { id ->
+        walks?.savedId?.let { id ->
             PlatformChoiceDialog(
                 title = s.patrolPublishTitle,
                 message = s.patrolPublishBody,
                 actions = listOf(
-                    DialogAction(s.patrolPublish, DialogStyle.PRIMARY) { publishWalk(id) },
+                    DialogAction(s.patrolPublish, DialogStyle.PRIMARY) { walks.share(id) },
                     DialogAction(s.patrolKeepPrivate, DialogStyle.CANCEL),
                 ),
-                onDismiss = { savedPatrolId = null },
+                onDismiss = { walks.savedId = null },
             )
         }
-        saveAgain?.let { again ->
+        walks?.again?.let { again ->
             PlatformChoiceDialog(
                 title = s.patrolNotSaved,
                 message = s.saveFailed,
                 actions = listOf(DialogAction(s.save, DialogStyle.PRIMARY, again), DialogAction(s.close, DialogStyle.CANCEL)),
-                onDismiss = { saveAgain = null },
+                onDismiss = { walks.again = null },
             )
         }
 
@@ -309,8 +284,6 @@ fun MapScreen(
         }
     }
 }
-
-private class FinishedWalk(val beachId: String, val meters: Int, val track: List<GeoPoint>, val seconds: Int)
 
 private val protectedGreen = Color(0xFF2E9E5B)
 private val unprotectedAmber = Color(0xFFE0A82E)

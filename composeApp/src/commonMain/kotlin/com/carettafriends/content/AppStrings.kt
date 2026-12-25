@@ -102,6 +102,8 @@ class AppStrings(private val m: Map<String, String>, val months: List<String>) {
     val condWashed: String get() = m.getValue("condWashed")
     val nestFoundDate: String get() = m.getValue("nestFoundDate")
     val foundDateUnknown: String get() = m.getValue("foundDateUnknown")
+    val dateUnknown: String get() = m.getValue("dateUnknown")
+    val lookingForPlace: String get() = m.getValue("lookingForPlace")
     val backDateHelp: String get() = m.getValue("backDateHelp")
     val today: String get() = m.getValue("today")
     val yesterday: String get() = m.getValue("yesterday")
@@ -431,6 +433,8 @@ private fun enStrings() = AppStrings(
         "condWashed" to "Washed over",
         "nestFoundDate" to "Nest found date",
         "foundDateUnknown" to "found date unknown",
+        "dateUnknown" to "date unknown",
+        "lookingForPlace" to "Finding where you are…",
         "backDateHelp" to "Word-of-mouth it was found earlier but the photo arrived now? Set the real day — up to a month back. The incubation day & hatch forecast recompute automatically.",
         "today" to "today",
         "yesterday" to "yesterday",
@@ -753,6 +757,8 @@ private fun ruStrings() = AppStrings(
         "condWashed" to "Смыло",
         "nestFoundDate" to "Дата находки гнезда",
         "foundDateUnknown" to "дата находки неизвестна",
+        "dateUnknown" to "дата неизвестна",
+        "lookingForPlace" to "Определяем, где вы…",
         "backDateHelp" to "Со слов нашли раньше, а фото дошло сейчас? Поставь реальный день — до месяца назад. День инкубации и прогноз вылупления пересчитаются автоматически.",
         "today" to "сегодня",
         "yesterday" to "вчера",
@@ -1075,6 +1081,8 @@ private fun trStrings() = AppStrings(
         "condWashed" to "Su bastı",
         "nestFoundDate" to "Yuva buluş tarihi",
         "foundDateUnknown" to "buluş tarihi bilinmiyor",
+        "dateUnknown" to "tarih bilinmiyor",
+        "lookingForPlace" to "Konumunuz bulunuyor…",
         "backDateHelp" to "Söylentiye göre daha önce bulundu ama fotoğraf şimdi mi geldi? Gerçek günü ayarla — bir aya kadar. İnkübasyon günü ve çıkış tahmini otomatik güncellenir.",
         "today" to "bugün",
         "yesterday" to "dün",

@@ -58,8 +58,9 @@ interface AuthBackend {
      * app that lets people create one.
      *
      * Field records (nests, markers, patrols) are NOT destroyed: the `delete_account()` SQL function
-     * detaches them (owner_id → null) so the shared map keeps the observation while the person
-     * behind it is erased. See supabase/migrations/0006_account_deletion.sql.
+     * detaches them (owner_id → null) and takes the name and uid out of them, so the shared map keeps
+     * the observation while the person behind it is erased. See
+     * supabase/migrations/0012_anonymous_after_deletion.sql.
      */
     suspend fun deleteAccount(): AuthOutcome
 

@@ -34,6 +34,7 @@ expect fun rememberGalleryPicker(onPicked: (PickedPhoto?) -> Unit): () -> Unit
 @Composable
 expect fun rememberCameraCapture(
     onCaptured: (PickedPhoto?) -> Unit,
-    /** The same photo again, with its place, when the phone found out where it is only afterwards. */
+    /** After a photo without a place: the same one again, with its place, or still without if the phone
+     *  couldn't find out. Always called. */
     onLocated: (PickedPhoto) -> Unit,
 ): (() -> Unit)?

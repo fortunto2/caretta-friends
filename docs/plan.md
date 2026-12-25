@@ -316,6 +316,10 @@ pre-checks, ~14 min, when the browser session dropped).
   file keeps its EXIF (that copy is the volunteer's). Verified: GZP-30 uploaded with 0 EXIF tags
   while its record carries the point. This is what the Play **Data safety** form should say: photos
   are collected and transferred, location is collected as app data — not embedded in the images.
+  Since 2026-12-25 that holds for every format: only JPEGs were stripped, so a HEIC or PNG from the
+  gallery went up with its GPS, and a JPEG with whatever followed the picture. `R2PhotoStorage` now
+  sends a clean JPEG or nothing (`shareableImage`), and the photo Worker cleans what the older apps
+  send (`workers/photos/src/metadata.ts`). Photos uploaded before stay in the bucket as they were.
 
 - **Nest photos are readable by anyone who can mint an anonymous token** — i.e. anyone who extracts
   the app's publishable key from the APK/IPA. The photo Worker enforces "signed-in volunteer", and

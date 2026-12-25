@@ -24,14 +24,20 @@ data class FindDraft(
     val foundDate: LocalDate? = today(),
     val beachPicked: Boolean = false,
     private val datePicked: Boolean = false,
+    /** The phone is still finding out where the photo was taken. Saved now, the nest would lie at the
+     *  beach centre for good, so Save waits: a matter of seconds. */
+    val locating: Boolean = false,
 ) {
-    fun withPhoto(new: PendingPhoto, state: AppState): FindDraft = copy(
+    /** [locating]: if it has no place, one is being looked for and comes with [withPlaceOf]. */
+    fun withPhoto(new: PendingPhoto, state: AppState, locating: Boolean = false): FindDraft = copy(
         photo = new,
+        locating = locating && new.fix == null,
         beach = if (beachPicked) beach else state.beachFor(new.fix),
         foundDate = if (datePicked) foundDate else dateOf(new),
     )
 
-    /** The place of a photo that came without one, unless another photo has replaced it meanwhile. */
+    /** The place of a photo that came without one, or that none was found, unless another photo has
+     *  replaced it meanwhile. */
     fun withPlaceOf(located: PendingPhoto, state: AppState): FindDraft =
         if (photo?.path == located.path) withPhoto(located, state) else this
 

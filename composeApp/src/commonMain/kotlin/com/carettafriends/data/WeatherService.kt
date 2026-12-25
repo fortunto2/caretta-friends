@@ -1,6 +1,8 @@
 package com.carettafriends.data
 
+import com.carettafriends.domain.GeoPoint
 import com.carettafriends.domain.TemperatureReading
+import com.carettafriends.domain.coarse
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
@@ -24,18 +26,22 @@ data class WeatherSnapshot(
  * thermosensitive period), for which we accumulate the daily series here; air temp is a lagged proxy
  * until in-nest loggers (V2) or the user's own sensor layer are wired.
  */
-class WeatherService {
-    private val json = Json { ignoreUnknownKeys = true }
-    private val http = HttpClient {
+class WeatherService(
+    private val http: HttpClient = HttpClient {
         install(HttpTimeout) {
             requestTimeoutMillis = 20_000
             connectTimeoutMillis = 10_000
             socketTimeoutMillis = 15_000
         }
-    }
+    },
+) {
+    private val json = Json { ignoreUnknownKeys = true }
 
+    /** The service learns the [coarse] place only. A beach is at sea level wherever in the cell it is,
+     *  and saying so keeps the hills behind it out of the temperature. */
     suspend fun fetch(lat: Double, lng: Double): WeatherSnapshot? = runCatching {
-        val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lng" +
+        val cell = coarse(GeoPoint(lat, lng))
+        val url = "https://api.open-meteo.com/v1/forecast?latitude=${cell.lat}&longitude=${cell.lng}&elevation=0" +
             "&daily=temperature_2m_mean,precipitation_sum&past_days=7&forecast_days=1&timezone=auto"
         val body = http.get(url).bodyAsText()
         val resp = json.decodeFromString<OpenMeteoResp>(body)

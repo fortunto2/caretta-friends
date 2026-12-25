@@ -481,6 +481,7 @@ private fun TimelineRow(u: NestUpdate, n: Nest, s: AppStrings, onOpenMember: (St
     val isComment = u.kind == UpdateKind.COMMENT
     val dateStr = when {
         u.obsDate != null -> fmtDate(u.obsDate, s)
+        !u.dateKnown -> s.dateUnknown
         u.kind == UpdateKind.FOUND && !n.foundDateKnown -> s.foundDateUnknown
         u.dateLabel.isBlank() || u.dateLabel == "Today" -> s.today
         else -> u.dateLabel

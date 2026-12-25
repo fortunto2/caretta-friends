@@ -2,6 +2,9 @@
   "name": "caretta-photos",
   "private": true,
   "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test \"test/*.test.ts\""
+  },
   "dependencies": {
     "superduper-site-kit": "git+file:///Users/rustam/startups/shared/superduper-site-kit"
   }

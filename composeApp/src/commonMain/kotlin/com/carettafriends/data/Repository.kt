@@ -435,11 +435,8 @@ class CarettaRepository internal constructor(
                 val local = photo.localUri?.let { store.locatePhoto(it) } ?: continue
                 val bytes = store.readBytesAbs(local) ?: continue
                 if (owner == null) return false     // not signed in yet
-                // The coordinate belongs on the nest record, not inside the file: a photo that
-                // leaves the phone should not carry its own map to a protected nesting beach.
-                val shareable = stripImageMetadata(bytes)
                 val stored = try {
-                    photos.upload("$owner/${nest.id}/${photo.id}.jpg", shareable)
+                    photos.upload("$owner/${nest.id}/${photo.id}.jpg", bytes)
                 } catch (e: Exception) {
                     done = false
                     continue
@@ -627,9 +624,9 @@ class CarettaRepository internal constructor(
      * Permanently delete the volunteer's account, on the server and on this device.
      *
      * Required by App Store guideline 5.1.1(v) for any app offering account creation. The nests,
-     * markers and patrols they recorded are kept on the shared map but detached from them — they
+     * markers and patrols they recorded are kept on the shared map without their name and uid — they
      * are the community's conservation record, and the project rule is that field observations are
-     * never destroyed (see supabase/migrations/0006_account_deletion.sql).
+     * never destroyed (see supabase/migrations/0012_anonymous_after_deletion.sql).
      *
      * Afterwards the app is back to a first-install state; the next sync signs in a brand-new
      * anonymous user.
@@ -862,10 +859,11 @@ class CarettaRepository internal constructor(
         obsDate: LocalDate? = null,
         photoPath: String? = null,
         photoHash: String? = null,
+        dateKnown: Boolean = true,
     ): SaveOutcome = commitNest(
         nestId,
         onSaved = { if (photoPath != null) photosWaiting.trySend(Unit) },
-        transform = observation(kind, body, condition, obsDate, photoPath, photoHash),
+        transform = observation(kind, body, condition, obsDate, photoPath, photoHash, dateKnown),
     )
 
     /** One observation as a change to a nest. The entry and its ids are made here, once, so the
@@ -877,9 +875,11 @@ class CarettaRepository internal constructor(
         obsDate: LocalDate?,
         photoPath: String?,
         photoHash: String?,
+        dateKnown: Boolean,
     ): (Nest) -> Nest {
         val photo = photoPath?.let { PhotoRef(nextId("ph"), PhotoSource.GALLERY, localUri = it, hash = photoHash) }
         val entry = newUpdate(kind, body, condition, obsDate = obsDate?.takeIf { it != today() }, photo = photo)
+            .copy(dateKnown = dateKnown)
         return { n ->
             // Observing "hatching / hatched" advances the nest's lifecycle — otherwise a nest sits on
             // INCUBATING forever and the countdown / "hatching" filter / hatch payoff never resolve.

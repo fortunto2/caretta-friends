@@ -1,7 +1,10 @@
 package com.carettafriends.data
 
+import okio.Buffer
+
 /**
- * Strip the metadata out of a JPEG before it leaves the phone.
+ * What of a photo may leave the phone: its pixels, as a JPEG. Null when no such copy can be made, and
+ * then the photo stays on this phone; the nest itself syncs as usual.
  *
  * A nest photo carries EXIF from the camera — GPS to six decimals, the timestamp, the device. The
  * app already has all of that as *nest data*: the coordinate is a field on the record, where it is
@@ -9,35 +12,56 @@ package com.carettafriends.data
  * is how a photo forwarded, exported or cached somewhere quietly becomes a map to a protected
  * nesting beach. So the shared copy carries pixels only; the phone's own file keeps its EXIF.
  *
- * Removes APP1 (EXIF and XMP), APP13 (IPTC/Photoshop) and comment segments, and leaves APP0 (JFIF)
- * and APP2 (ICC colour profile) alone so the image still renders correctly. Anything that isn't a
- * JPEG is returned untouched — better an unstripped upload than a corrupted one.
+ * A JPEG keeps its picture data untouched. Anything else the gallery hands over (HEIC, PNG, WebP, a
+ * JPEG we can't follow) is decoded and saved anew by [reencode].
  */
-fun stripImageMetadata(bytes: ByteArray): ByteArray {
-    if (bytes.size < 4) return bytes
-    // SOI
-    if (bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) return bytes
+internal fun shareableImage(bytes: ByteArray, reencode: (ByteArray) -> ByteArray? = ::reencodeAsJpeg): ByteArray? =
+    stripImageMetadata(bytes) ?: reencode(bytes)?.let(::stripImageMetadata)
 
-    val out = ArrayList<Byte>(bytes.size)
-    out.add(bytes[0])
-    out.add(bytes[1])
+private const val SOI = 0xD8
+private const val EOI = 0xD9
+private const val SOS = 0xDA
+private val RESTARTS = 0xD0..0xD7
 
+/**
+ * A JPEG with only the segments needed to draw it, or null if [bytes] is not a JPEG we can follow.
+ *
+ * A list of what stays, not of what goes: phones put a location into EXIF and XMP, but also behind the
+ * end of the picture, where a motion photo keeps its video and an HDR photo its second image. The
+ * photos Worker does the same for apps that are not updated (workers/photos/src/metadata.ts).
+ */
+internal fun stripImageMetadata(bytes: ByteArray): ByteArray? {
+    fun at(i: Int): Int = if (i < bytes.size) bytes[i].toInt() and 0xFF else -1
+    fun tagged(i: Int, tag: String) = tag.indices.all { at(i + it) == tag[it].code }
+
+    if (at(0) != 0xFF || at(1) != SOI) return null
+    val out = Buffer().write(bytes, 0, 2)
     var i = 2
-    while (i + 3 < bytes.size) {
-        if (bytes[i] != 0xFF.toByte()) return bytes          // not a marker where one must be
-        val marker = bytes[i + 1].toInt() and 0xFF
-        // Start of scan: everything after this is compressed image data — copy it verbatim.
-        if (marker == 0xDA) {
-            for (j in i until bytes.size) out.add(bytes[j])
-            return out.toByteArray()
+    var drawn = false
+    while (true) {
+        // A photo cut short while copying still shows its upper part.
+        if (drawn && i >= bytes.size - 1) return out.writeByte(0xFF).writeByte(EOI).readByteArray()
+        if (at(i) != 0xFF) return null
+        val marker = at(i + 1)
+        if (marker == 0xFF) { i++; continue }       // padding
+        if (marker == EOI) return if (drawn) out.write(bytes, i, 2).readByteArray() else null
+        if (marker < 0xC0 || marker == SOI || marker in RESTARTS) return null
+
+        val body = i + 4
+        var end = i + 2 + ((at(i + 2) shl 8) or at(i + 3))
+        if (end < body || end > bytes.size) return null
+        val keep = when (marker) {
+            0xE0 -> tagged(body, "JFIF")
+            0xE2 -> tagged(body, "ICC_PROFILE")     // colours
+            0xEE -> tagged(body, "Adobe")           // colour transform
+            else -> marker <= 0xDF                  // tables, frame and scan headers
         }
-        val length = ((bytes[i + 2].toInt() and 0xFF) shl 8) or (bytes[i + 3].toInt() and 0xFF)
-        if (length < 2 || i + 2 + length > bytes.size) return bytes   // malformed; don't touch it
-        val drop = marker == 0xE1 || marker == 0xED || marker == 0xFE // EXIF/XMP · IPTC · comment
-        if (!drop) {
-            for (j in i until i + 2 + length) out.add(bytes[j])
+        if (marker == SOS) {
+            drawn = true
+            // The compressed picture runs up to the next real marker.
+            while (end < bytes.size && !(at(end) == 0xFF && at(end + 1).let { it != 0 && it != 0xFF && it !in RESTARTS })) end++
         }
-        i += 2 + length
+        if (keep) out.write(bytes, i, end - i)
+        i = end
     }
-    return out.toByteArray()
 }

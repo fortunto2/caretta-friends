@@ -11,11 +11,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import com.carettafriends.data.CarettaRepository
 import com.carettafriends.ui.Navigator
 import com.carettafriends.ui.PlatformBackHandler
 import com.carettafriends.ui.Screen
+import com.carettafriends.ui.WalkSave
 import com.carettafriends.ui.components.BottomBar
 import com.carettafriends.ui.components.EmptyHint
 import com.carettafriends.ui.components.NavItem
@@ -62,6 +64,10 @@ fun CarettaApp(foregroundCount: Int = 1) {
     CarettaTheme {
         val repo = remember { CarettaRepository() }
         val nav = remember { Navigator() }
+        val scope = rememberCoroutineScope()
+        val walks = remember {
+            WalkSave(scope, { repo.addPatrol(it.beachId, it.meters, it.track, it.seconds) }, repo::publishPatrol)
+        }
         val state by repo.state.collectAsState()
         val current = nav.current
         val s = com.carettafriends.content.appStrings(state.profile.language)
@@ -83,7 +89,7 @@ fun CarettaApp(foregroundCount: Int = 1) {
                             onOpenCommunity = { nav.go(Screen.Community(it)) },
                             focus = state.mapFocus,
                             onFocusConsumed = { repo.takeMapFocus() },
-                            repo = repo,
+                            walks = walks,
                         )
                         is Screen.Beaches -> BeachesScreen(
                             state,
